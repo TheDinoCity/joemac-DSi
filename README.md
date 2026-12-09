@@ -26,10 +26,14 @@ own dump from the SD card when it starts.
 ## Building
 
 ```sh
-git clone --recursive https://github.com/TheDinoCity/joemac-DSi.git
+git clone --recursive git@github.com:TheDinoCity/joemac-DSi.git
 cd joemac-DSi
 make                     # -> joemac.nds
 ```
+
+The submodule's address is relative, so it is fetched the same way as this
+repository: over SSH here, or over HTTPS if you clone with an `https://`
+address.
 
 `BLOCKSDS` and `WONDERFUL_TOOLCHAIN` default to the usual install places
 (`/opt/blocksds/core`, `/opt/wonderful`). `make DECOMP=../joemac-decomp`
