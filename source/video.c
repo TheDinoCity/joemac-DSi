@@ -12,8 +12,8 @@
  *   BG2  plane A, low-priority cells       affine, 8-bit tiles, extended palettes
  *   BG3  plane B, low-priority cells       affine
  *   OBJ  in this order, front first: high sprites, plane A's high cells,
- *        plane B's high cells (these shrunk in software onto the
- *        backgrounds' grid, as plain sprites), low sprites (affine)
+ *        plane B's high cells, low sprites - shrunk in software onto the
+ *        backgrounds' grid, as plain sprites (so pieces of a big sprite meet)
  *
  * High cells are few (under 10% of either plane, mostly under 5%), so they
  * go as sprites, in runs of up to 4 cells.
@@ -58,7 +58,7 @@
 
 /* the scaled view: source pixels per screen pixel, 8.8 */
 #define SCALE_X ((320 << 8) / VIEW_W)
-#define SCALE_Y ((224 << 8) / VIEW_H)
+#define SCALE_Y ((224 << 8) / VIEW_H)  /* (within a line; each line's own is set: 7/6) */
 
 /* 1:1: BG n's map at screen base n*4 (8 KB each: room for 64x64); plane A's
  * tiles at char base 2 (32 KB), plane B's at char base 4 */
@@ -72,6 +72,7 @@
 
 /* ---- Mega Drive tiles in DS order ---- */
 static uint32_t tiles[2048][8];        /* a word per row, the left pixel in the low nibble */
+static uint16_t tile_ver[2048];        /* counts the game's rewrites of each tile */
 
 static void convert(int t)
 {
@@ -80,6 +81,7 @@ static void convert(int t)
         uint32_t w = s[0] | s[1] << 8 | s[2] << 16 | (uint32_t)s[3] << 24;
         tiles[t][i] = ((w >> 4) & 0x0F0F0F0F) | ((w & 0x0F0F0F0F) << 4);
     }
+    tile_ver[t]++;
 }
 
 /* a row the other way round (a horizontal flip) */
@@ -355,12 +357,12 @@ static uint16_t obj_shape(int w, int h, uint16_t *size)
 static int nobj;
 
 /* a sprite's attributes: (x, y) the DS box's top left */
-static void put_obj(int x, int y, int W, int H, int pal, int prio, int hf, int vf, int affine, int unit)
+static void put_obj(int x, int y, int W, int H, int pal, int prio, int hf, int vf, int unit)
 {
     uint16_t size, shape = obj_shape(W, H, &size);
     uint16_t *o = &oam[nobj++ * 4];
-    o[0] = (uint16_t)((y & 0xFF) | ATTR0_COLOR_16 | shape | (affine ? ATTR0_ROTSCALE : 0));
-    o[1] = (uint16_t)((x & 0x1FF) | (affine ? ATTR1_ROTDATA(0) : (hf << 12 | vf << 13)) | size << 14);
+    o[0] = (uint16_t)((y & 0xFF) | ATTR0_COLOR_16 | shape);
+    o[1] = (uint16_t)((x & 0x1FF) | hf << 12 | vf << 13 | size << 14);
     o[2] = (uint16_t)(unit | ATTR2_PRIORITY(prio) | ATTR2_PALETTE(pal));
 }
 
@@ -384,67 +386,88 @@ static void sprites_1to1(const vdp_frame_t *f)
                 if (r < sp->h && c < sp->w) memcpy(d, tiles[(tile + c * sp->h + r) & 0x7FF], 32);
                 else memset(d, 0, 32);
             }
-        put_obj(x, y, W, H, (sp->attr >> 13) & 3, (sp->attr & 0x8000) ? 0 : 2, hf, vf, 0, obj_units);
+        put_obj(x, y, W, H, (sp->attr >> 13) & 3, (sp->attr & 0x8000) ? 0 : 2, hf, vf, obj_units);
         obj_units += units;
     }
 }
 
 /* ---- scaled: sprites and high cells shrunk in software ----
- * The backgrounds drop the same columns and lines everywhere (screen pixel
- * x shows the game's x * SCALE_X >> 8; line l, l * SCALE_Y >> 8). Affine
- * sprites would drop their own, about their middles, which loses a
- * different row of each (an 8-pixel digit missing its middle row isn't a
- * digit), so sprites and high cells are shrunk here on the same grid and
- * shown as plain sprites. */
+ * The backgrounds drop the same columns and lines everywhere: screen pixel
+ * x shows the game's x * 5/4, line l the game's line l * 7/6 (rounded
+ * down). Affine sprites would drop their own, about their middles: rows
+ * go missing in each, and a sprite built of pieces (the first boss) shows
+ * its seams. So sprites and high cells are shrunk here on the same grid and
+ * shown as plain sprites: pieces meet as they should.
+ *
+ * On that grid a sprite shrinks the same way wherever it is, but for where
+ * it is in 5 columns and 7 lines, so a shrunk sprite is kept (a small cache)
+ * and used again while its tiles, flips and that place are the same. */
+static inline int game_x(int sx) { return (sx * 5) >> 2; }
+static inline int game_y(int sy) { return sy >= 0 ? sy * 7 / 6 : -((-sy * 7 + 5) / 6); }
+
 /* the first screen pixel whose game pixel is at or after g */
-static int to_screen(int g, int scale)
+static int screen_x(int g) { int s = g >= 0 ? (g * 4 + 4) / 5 : -((-g * 4) / 5); while (game_x(s) < g) s++; while (game_x(s - 1) >= g) s--; return s; }
+static int screen_y(int g) { int s = g >= 0 ? (g * 6 + 6) / 7 : -((-g * 6) / 7); while (game_y(s) < g) s++; while (game_y(s - 1) >= g) s--; return s; }
+
+/* A sprite (or run of cells), w x h game pixels (up to 32x32) at gx, gy,
+ * shrunk into sprite tiles at d: its screen box from (*sx0, *sy0), W x H
+ * cells. row(ctx, y, words) gives its row y as up to 4 tile rows, left to
+ * right, flips done.
+ *
+ * On the grid, shrinking is leaving out the game's columns at 4 (mod 5)
+ * and lines at 6 (mod 7): so a row is the kept runs of 4 columns, put
+ * together 4 pixels (16 bits) at a time. */
+typedef void (*rows_fn)(const void *ctx, int y, uint32_t words[4]);
+typedef struct { int16_t sx0, sy0; uint8_t W, H, units; } shrunk_t;
+
+static inline uint32_t nibbles4(const uint32_t *words, int n)      /* columns n..n+3 */
 {
-    int s = g >= 0 ? (g * 256 + scale - 1) / scale : -((-g * 256) / scale);
-    while (((s * scale) >> 8) < g) s++;
-    while (s > -64 && (((s - 1) * scale) >> 8) >= g) s--;
-    return s;
+    int i = n >> 3, sh = (n & 7) * 4;
+    uint32_t v = words[i] >> sh;
+    if (sh > 16) v |= words[i + 1] << (32 - sh);
+    return v & 0xFFFF;
 }
 
-/* A sprite (or run of cells) w x h game pixels at gx, gy, shrunk into one
- * plain sprite of up to 32x32. row(ctx, y, words) gives its row y as up to
- * 4 tile rows, left to right, flips done. */
-typedef void (*rows_fn)(const void *ctx, int y, uint32_t words[4]);
-ITCM_CODE ARM_CODE static void shrunk_obj(int gx, int gy, int w, int h, int pal, rows_fn row, const void *ctx)
+ITCM_CODE ARM_CODE static int shrink(int gx, int gy, int w, int h, rows_fn row, const void *ctx, uint32_t *d, shrunk_t *o)
 {
-    int sx0 = to_screen(gx, SCALE_X), sx1 = to_screen(gx + w, SCALE_X);
-    int sy0 = to_screen(gy, SCALE_Y), sy1 = to_screen(gy + h, SCALE_Y);
-    if (sx0 < -32) sx0 = -32;
-    int ow = sx1 - sx0, oh = sy1 - sy0;
-    if (ow <= 0 || oh <= 0 || sx0 >= VIEW_W || sx1 <= 0 || sy0 >= VIEW_H || sy1 <= 0) return;
-    if (ow > 32) ow = 32;
-    if (oh > 32) oh = 32;
+    int sx0 = screen_x(gx), sy0 = screen_y(gy);
+    int ow = screen_x(gx + w) - sx0, oh = screen_y(gy + h) - sy0;
+    if (ow <= 0 || oh <= 0) return 0;
     int W = (ow + 7) >> 3, H = (oh + 7) >> 3;
     if (W == 3) W = 4;
     if (H == 3) H = 4;
     int units = (W * H + 3) / 4;
-    if (nobj >= 128 || obj_units + units > OBJ_UNITS) return;
-    /* each screen column's game column: which tile row word, which nibble */
-    uint8_t word[32], shift[32];
-    for (int x = 0; x < ow; x++) {
-        int gxx = (((sx0 + x) * SCALE_X) >> 8) - gx;
-        word[x] = (uint8_t)(gxx >> 3);
-        shift[x] = (uint8_t)((gxx & 7) * 4);
-    }
-    uint32_t *d = &obj_tiles[obj_units * 32];
     memset(d, 0, (size_t)units * 128);
-    for (int y = 0; y < oh; y++) {
-        uint32_t words[4];
-        row(ctx, (((sy0 + y) * SCALE_Y) >> 8) - gy, words);
+    int first = (4 - ((gx % 5) + 5) % 5 + 5) % 5;    /* the first column left out */
+    int skip = (6 - ((gy % 7) + 7) % 7 + 7) % 7;     /* the first line left out */
+    for (int r = 0, y = 0; r < h; r++) {
+        if (r % 7 == skip) continue;
+        uint32_t words[5] = { 0, 0, 0, 0, 0 };
+        row(ctx, r, words);
         uint32_t *out = &d[((y >> 3) * W) * 8 + (y & 7)];
-        for (int x0 = 0; x0 < ow; x0 += 8) {
-            uint32_t acc = 0;
-            for (int x = x0; x < x0 + 8 && x < ow; x++)
-                acc |= ((words[word[x]] >> shift[x]) & 15) << ((x & 7) * 4);
-            out[(x0 >> 3) * 8] = acc;
+        int p = 0;                             /* the screen column (in the box) */
+        for (int c = first ? 0 : 1, n = first ? first : 4; c < w; c += n + 1, n = 4) {
+            if (n > w - c) n = w - c;
+            uint32_t v = nibbles4(words, c) & ((1u << (n * 4)) - 1);
+            int t = p >> 3, sh = (p & 7) * 4;
+            out[t * 8] |= v << sh;
+            if (sh > 16) out[(t + 1) * 8] |= v >> (32 - sh);
+            p += n;
         }
+        y++;
     }
-    put_obj(sx0, sy0, W, H, pal, 2, 0, 0, 0, obj_units);
-    obj_units += units;
+    o->sx0 = (int16_t)sx0; o->sy0 = (int16_t)sy0; o->W = (uint8_t)W; o->H = (uint8_t)H; o->units = (uint8_t)units;
+    return 1;
+}
+
+/* a shrunk sprite to show at (x, y): its tiles, copied in, and its attributes */
+static void show_shrunk(const shrunk_t *o, int x, int y, const uint32_t *data, int pal)
+{
+    if (x >= VIEW_W || x + o->W * 8 <= 0 || y >= VIEW_H || y + o->H * 8 <= 0) return;
+    if (nobj >= 128 || obj_units + o->units > OBJ_UNITS) return;
+    if (data) memcpy(&obj_tiles[obj_units * 32], data, (size_t)o->units * 128);
+    put_obj(x, y, o->W, o->H, pal, 2, 0, 0, obj_units);
+    obj_units += o->units;
 }
 
 ITCM_CODE ARM_CODE static void sprite_rows(const void *ctx, int y, uint32_t words[4])
@@ -459,43 +482,43 @@ ITCM_CODE ARM_CODE static void sprite_rows(const void *ctx, int y, uint32_t word
     }
 }
 
-/* where an affine sprite's box (the game's x, y; W x H pixels) goes: the
- * hardware shrinks it about its middle */
-static int scale_div(int v, int s) { return v >= 0 ? v * 256 / s : -((-v * 256 + s - 1) / s); }
-static void scaled_box(int x, int y, int W, int H, int *sx, int *sy)
-{
-    *sx = scale_div(2 * x + W, SCALE_X) / 2 - W / 2;
-    *sy = scale_div(2 * y + H, SCALE_Y) / 2 - H / 2;
-}
+/* the cache of shrunk sprites */
+#define SCACHE 128
+static struct {
+    uint16_t attr;                     /* tile and flips (bits 0-12) */
+    uint8_t w, h, px, py, ok;          /* size in cells, place in 5 columns and 7 lines */
+    uint32_t ver;                      /* its tiles' versions, summed */
+    shrunk_t o;                        /* (shrunk at px, py) */
+    uint32_t data[16 * 8];
+} scache[SCACHE];
+static uint8_t scache_next[SCACHE / 2];  /* (which of a pair goes next) */
 
-/* scaled: a Mega Drive sprite. soft: shrunk here, on the backgrounds' grid
- * (the high-priority ones: the HUD, text); else an affine sprite, the
- * hardware shrinking it (the characters: a row dropped about their own
- * middle doesn't show), its flips done in its tiles (affine sprites have
- * no flip bits). */
-static void sprite_scaled(const vdp_sprite_t *sp, int soft)
+/* scaled: a Mega Drive sprite */
+ITCM_CODE ARM_CODE static void sprite_scaled(const vdp_sprite_t *sp)
 {
     if (sp->x >= 320 || sp->x + sp->w * 8 <= 0 || sp->y >= 224 || sp->y + sp->h * 8 <= 0) return;
-    if (soft) { shrunk_obj(sp->x, sp->y, sp->w * 8, sp->h * 8, (sp->attr >> 13) & 3, sprite_rows, sp); return; }
-    int W = sp->w == 3 ? 4 : sp->w, H = sp->h == 3 ? 4 : sp->h;
-    int units = (W * H + 3) / 4;
-    if (nobj >= 128 || obj_units + units > OBJ_UNITS) return;
-    int hf = (sp->attr >> 11) & 1, vf = (sp->attr >> 12) & 1, tile = sp->attr & 0x7FF;
-    uint32_t *d = &obj_tiles[obj_units * 32];
-    for (int r = 0; r < H; r++)
-        for (int c = 0; c < W; c++, d += 8) {
-            if (r >= sp->h || c >= sp->w) { memset(d, 0, 32); continue; }
-            int sc = hf ? sp->w - 1 - c : c, sr = vf ? sp->h - 1 - r : r;
-            const uint32_t *t = tiles[(tile + sc * sp->h + sr) & 0x7FF];
-            for (int y = 0; y < 8; y++) {
-                uint32_t w = t[vf ? 7 - y : y];
-                d[y] = hf ? flip_row(w) : w;
-            }
-        }
-    int x, y;
-    scaled_box(sp->x, sp->y, W * 8, H * 8, &x, &y);
-    put_obj(x, y, W, H, (sp->attr >> 13) & 3, 2, 0, 0, 1, obj_units);
-    obj_units += units;
+    int px = ((sp->x % 5) + 5) % 5, py = ((sp->y % 7) + 7) % 7;
+    int tile = sp->attr & 0x7FF, n = sp->w * sp->h;
+    uint32_t ver = 0;
+    for (int i = 0; i < n; i++) ver += (uint32_t)tile_ver[(tile + i) & 0x7FF] * (uint32_t)(i + 1);
+    uint16_t attr = sp->attr & 0x1FFF;
+    /* two places it may be (the older one goes) */
+    unsigned k = (((unsigned)attr * 31u + (unsigned)(px * 7 + py) * 131u + (unsigned)(sp->w * 4 + sp->h)) % (SCACHE / 2)) * 2;
+    __typeof__(scache[0]) *e = NULL;
+    for (int j = 0; j < 2; j++) {
+        __typeof__(scache[0]) *c = &scache[k + j];
+        if (c->ok && c->attr == attr && c->w == sp->w && c->h == sp->h && c->px == px && c->py == py && c->ver == ver) { e = c; break; }
+    }
+    if (!e) {
+        e = &scache[k + scache_next[k / 2]];
+        scache_next[k / 2] ^= 1;
+        e->ok = 0;
+        if (!shrink(px, py, sp->w * 8, sp->h * 8, sprite_rows, sp, e->data, &e->o)) return;
+        e->attr = attr; e->w = (uint8_t)sp->w; e->h = (uint8_t)sp->h; e->px = (uint8_t)px; e->py = (uint8_t)py;
+        e->ver = ver; e->ok = 1;
+    }
+    /* (sp->x - px is a multiple of 5 game columns: 4 screen ones; likewise 7 lines: 6) */
+    show_shrunk(&e->o, (sp->x - px) / 5 * 4 + e->o.sx0, (sp->y - py) / 7 * 6 + e->o.sy0, e->data, (sp->attr >> 13) & 3);
 }
 
 typedef struct { const uint32_t *t[4]; uint8_t hf[4], vf[4]; } run_t;   /* a run of high cells */
@@ -535,8 +558,10 @@ static void high_cells_scaled(const vdp_frame_t *f, int p)
                 run.t[n] = g == 0xFFFF ? NULL : tiles[g];
                 run.hf[n] = (ce >> 10) & 1; run.vf[n] = (ce >> 11) & 1;
             }
-            if (nobj >= 128) return;
-            shrunk_obj(i * 8 - fx, y, n * 8, 8, (e >> 12) & 3, run_rows, &run);
+            if (nobj >= 128 || obj_units + 1 > OBJ_UNITS) return;
+            shrunk_t o;
+            if (shrink(i * 8 - fx, y, n * 8, 8, run_rows, &run, &obj_tiles[obj_units * 32], &o))
+                show_shrunk(&o, o.sx0, o.sy0, NULL, (e >> 12) & 3);
             i += n;
         }
     }
@@ -560,7 +585,7 @@ static void scroll_1to1(const vdp_frame_t *f)
     }
 }
 
-/* scaled: line l shows the game's line l * SCALE_Y >> 8; the affine
+/* scaled: line l shows the game's line l * 7/6; the affine
  * backgrounds' reference point for it is (-hscroll, line + vscroll). A
  * table per background (a DMA channel each): X, Y a line */
 #define HS_TABLE(p) (&hdma_build[(p) * (VIEW_H + 1) * 2])
@@ -570,7 +595,7 @@ static void scroll_scaled(const vdp_frame_t *f)
         int vs = f->vscroll[p][f->vscroll_columns ? 10 : 0];
         uint32_t *e = HS_TABLE(p);
         for (int l = 0; l <= VIEW_H; l++, e += 2) {
-            int gl = (l * SCALE_Y) >> 8;
+            int gl = game_y(l);
             if (gl >= f->height) gl = f->height - 1;
             e[0] = (uint32_t)(-f->hscroll[p][gl] * 256);
             e[1] = (uint32_t)((gl + vs) * 256);
@@ -635,11 +660,11 @@ void video_frame(const vdp_frame_t *f)
     if (display_on) {
         if (layout) {
             for (int i = 0; i < f->sprite_count; i++)
-                if (f->sprite[i].attr & 0x8000) sprite_scaled(&f->sprite[i], 1);
+                if (f->sprite[i].attr & 0x8000) sprite_scaled(&f->sprite[i]);
             high_cells_scaled(f, 0);
             high_cells_scaled(f, 1);
             for (int i = 0; i < f->sprite_count; i++)
-                if (!(f->sprite[i].attr & 0x8000)) sprite_scaled(&f->sprite[i], 0);
+                if (!(f->sprite[i].attr & 0x8000)) sprite_scaled(&f->sprite[i]);
             scroll_scaled(f);
         } else {
             update_view(f);
@@ -778,7 +803,6 @@ static void commit(void)
         REG_BG2PB = REG_BG3PB = 0;
         REG_BG2PC = REG_BG3PC = 0;
         REG_BG2PD = REG_BG3PD = SCALE_Y;
-        OAM[3] = SCALE_X; OAM[7] = 0; OAM[11] = 0; OAM[15] = SCALE_Y;   /* the sprites' matrix 0 */
         REG_DISPCNT = MODE_5_2D | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE |
                       DISPLAY_SPR_1D | DISPLAY_SPR_1D_SIZE_128 | DISPLAY_BG_EXT_PALETTE;
     } else {

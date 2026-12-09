@@ -22,6 +22,7 @@ static uint32_t autoplay(uint32_t held)
         { 818, 6, KEY_START },
     };
     long f = game_frames();
+    if (f > 1100) wr16(0xFF4852, 0x48);        /* (P1's health topped up: it gets on to the boss) */
     for (unsigned i = 0; i < sizeof steps / sizeof *steps; i++)
         if (f >= steps[i].at && f < steps[i].at + steps[i].len) return held | steps[i].keys;
 #ifdef AUTOPLAY_STAGE
@@ -34,11 +35,17 @@ static uint32_t autoplay(uint32_t held)
 #ifdef AUTOPLAY_FOLLOW
     if (f >= 1150 && f < 1152) held |= KEY_SELECT;   /* (the 1:1 view, following the player) */
 #endif
-    static int rewound;                        /* L for a while, once (rewind's test) */
-    if (f >= 1800 && rewound < 150) { rewound++; return held | KEY_L; }
-    held |= KEY_RIGHT;
-    if ((f & 63) < 20) held |= KEY_B;
-    if ((f & 15) < 3) held |= KEY_A;
+    /* random play, as port/tests' "random": mostly right, attacking and jumping */
+    static uint32_t seed = 12345, b;
+    static uint32_t dir = KEY_RIGHT;
+    if ((f & 3) == 0) {
+        seed = seed * 1103515245 + 12345;
+        uint32_t r = seed >> 16;
+        if (r % 40 == 0) dir = (r / 40) % 5 == 0 ? KEY_LEFT : KEY_RIGHT;
+        r = (seed >> 8) % 10;
+        b = dir | (r < 3 ? KEY_A : r < 5 ? KEY_B : r == 5 ? KEY_Y : 0);
+    }
+    held |= b;
     return held;
 }
 #endif

@@ -79,7 +79,7 @@ the DS side, in `source/`:
 | File | |
 |---|---|
 | `main.c` | Start-up: finds and loads the ROM, then hands over to the game (`game_run`), which calls back three hooks |
-| `video.c` | The top screen, drawn by the DS's 2D hardware from each frame (`vdp_frame_t`): no pixel drawing. 1:1: four text backgrounds (plane A/B x high/low priority) and sprites. Scaled: the planes' low cells on the two affine backgrounds (8-bit tiles, extended palettes), shrunk by the hardware; their high cells (under 10%) and the high-priority sprites (the HUD) shrunk in software onto the same grid, as sprites; the other sprites affine. A per-plane tile cache maps the Genesis's 2048 tile numbers onto the DS's 1024, and only cells whose name table entries the game rewrote are rebuilt. Line scroll by HBlank DMA. Built in RAM, copied at VBlank; a frame that falls behind is skipped (the game keeps its speed) |
+| `video.c` | The top screen, drawn by the DS's 2D hardware from each frame (`vdp_frame_t`): no pixel drawing. 1:1: four text backgrounds (plane A/B x high/low priority) and sprites. Scaled: the planes' low cells on the two affine backgrounds (8-bit tiles, extended palettes), shrunk by the hardware; their high cells (under 10%) and the sprites shrunk in software onto the same grid (columns 4 mod 5 and lines 6 mod 7 left out, so a big sprite's pieces still meet), kept in a small cache, and shown as plain sprites. A per-plane tile cache maps the Genesis's 2048 tile numbers onto the DS's 1024, and only cells whose name table entries the game rewrote are rebuilt. Line scroll by HBlank DMA. Built in RAM, copied at VBlank; a frame that falls behind is skipped (the game keeps its speed) |
 | `bottom.c` | The bottom screen: the players' cards, the stage map (`game_level_map`) as an 8-bit bitmap with sprites for the dots and the view's frame, and the status line |
 | `rewind.c` | Snapshots of the whole machine (`game_state_save`) every 8 frames into a ring. Holding L restores them in reverse |
 | `input.c` | The buttons, and `AUTOPLAY` (below) |
@@ -109,7 +109,8 @@ playing.
   middle of the view.
 - **Speed**: full speed on a DSi in the 1:1 view. In desmume's DS mode
   (67 MHz) a frame takes ~15–20 ms of game plus ~2.5 ms (1:1) or ~4.5 ms
-  (scaled) of video; the DSi runs at twice that clock.
+  (scaled; ~10.5 ms with the first boss's many sprites) of video; the DSi
+  runs at twice that clock.
 - **Rewind**: 48 snapshots (~6.5 s) on a DSi, 4 on a DS. Snapshots are
   ~140 KB each, uncompressed.
 - **Sound**: off. The game still drives its sound driver, so timing is the

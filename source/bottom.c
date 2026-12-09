@@ -331,11 +331,11 @@ static void draw_status(const game_info_t *gi)
     /* time per frame in ms (game, top screen, bottom screen) */
     int g = PROF_MS10(prof_avg[PROF_GAME]), v = PROF_MS10(prof_avg[PROF_VIDEO]), b = PROF_MS10(prof_avg[PROF_BOTTOM]);
     if (g > 999) g = 999;
-    if (v > 99) v = 99;
+    if (v > 999) v = 999;
     if (b > 99) b = 99;
-    /* (31 characters at most: a 32nd on the last row would scroll the console) */
-    /* frames a second, the game's/shown (fewer shown: frames skipped), and times */
-    printf(T_GREY "%2d/%-2d " T_DIM "g%2d.%d v%d.%d b%d.%d", gfps, fps, g / 10, g % 10, v / 10, v % 10, b / 10, b % 10);
+    /* frames a second, the game's/shown (fewer shown: frames skipped), and
+     * times (30 characters: a 32nd on the last row would scroll the console) */
+    printf(T_GREY "%2d/%-2d " T_DIM "g%2d v%2d.%d b%d.%d", gfps, fps, g / 10, v / 10, v % 10, b / 10, b % 10);
 }
 
 void bottom_message(const char *s)
