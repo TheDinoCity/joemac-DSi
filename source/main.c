@@ -1,0 +1,120 @@
+/*
+ * Joe & Mac on the DSi: start-up and the game's hooks.
+ *
+ * The game (joemac-decomp's C, through port/api/game.h) owns the main loop;
+ * the DS side works from its three hooks:
+ *
+ *   vblank      the frame to show: video.c translates it for the 2D engine
+ *   frame       each frame's end: the buttons, the bottom screen
+ *   safe_point  each frame of the game loop: rewind
+ *
+ * Sound is off for now (the Mega Drive's sound chips are too much for the
+ * DS as they are; see README.md).
+ */
+#include <fat.h>
+#include <filesystem.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "dsi.h"
+
+/* Where the ROM may be (your own copy; see README.md) */
+static const char *const rom_paths[] = {
+    "sd:/joemac/baserom.bin",
+    "fat:/joemac/baserom.bin",
+    "sd:/baserom.bin",
+    "fat:/baserom.bin",
+    "nitro:/baserom.bin",                  /* local test builds only */
+};
+
+static int bottom_ready;
+
+uint32_t prof_avg[PROF_N];
+static uint32_t prof_sum[PROF_N];
+static long prof_frames;
+void prof_add(int which, uint32_t ticks) { prof_sum[which] += ticks; }
+
+static uint32_t t_hooks;                   /* time spent in the hooks since the last frame */
+static uint32_t t_last;
+
+void fatal(const char *fmt, ...)
+{
+    if (!bottom_ready) { consoleDemoInit(); }
+    irqClear(IRQ_VBLANK);                  /* (the top screen: off, black) */
+    DMA_CR(0) = 0;
+    videoSetMode(MODE_0_2D);
+    BG_PALETTE[0] = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    printf("\x1b[4;0H");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+    for (;;) swiWaitForVBlank();
+}
+
+static void on_vblank(const vdp_frame_t *f)
+{
+    uint32_t t = prof_now();
+    video_frame(f);
+    t_hooks += prof_now() - t;
+}
+
+static void on_frame(void)
+{
+    uint32_t t0 = prof_now();
+    input_update();
+    bottom_update();
+    uint32_t t1 = prof_now();
+    prof_add(PROF_BOTTOM, t1 - t0);
+    t_hooks += t1 - t0;
+    prof_add(PROF_GAME, (t1 - t_last) - t_hooks);    /* the rest: the game itself */
+    t_hooks = 0;
+    t_last = t1;
+    if (++prof_frames == 60) {
+        for (int i = 0; i < PROF_N; i++) { prof_avg[i] = prof_sum[i] / 60; prof_sum[i] = 0; }
+        prof_frames = 0;
+    }
+}
+
+static void on_safe_point(void)
+{
+    uint32_t t = prof_now();
+    rewind_safe_point();
+    t_hooks += prof_now() - t;
+}
+
+int main(void)
+{
+    if (isDSiMode()) setCpuClock(true);    /* 134 MHz */
+    bottom_init();
+    bottom_ready = 1;
+    printf("Joe & Mac (DSi port)\n\n");
+
+    int fat = fatInitDefault();
+    int nitro = nitroFSInit(NULL);
+    const char *path = NULL;
+    for (unsigned i = 0; i < sizeof rom_paths / sizeof *rom_paths && !path; i++) {
+        if (!fat && rom_paths[i][0] != 'n') continue;
+        if (!nitro && rom_paths[i][0] == 'n') continue;
+        FILE *f = fopen(rom_paths[i], "rb");
+        if (f) { fclose(f); path = rom_paths[i]; }
+    }
+    if (!path)
+        fatal("No ROM found.\n\nPut your Joe & Mac (Genesis,\nUSA) ROM on the SD card as\n  /joemac/baserom.bin");
+    printf("%s\n", path);
+    if (!game_load_rom(path)) fatal("Couldn't read %s", path);
+
+    setenv("Z80_SOLO", "1", 1);            /* the sound driver's C alone (no rolling back) */
+    game_software_render(0);
+    game_audio_enable(0);
+    rewind_init();
+    video_init();
+    consoleClear();
+
+    cpuStartTiming(0);
+    t_last = prof_now();
+    game_hooks_t hooks = { on_frame, on_vblank, on_safe_point };
+    game_run(&hooks);                      /* never returns */
+    return 0;
+}

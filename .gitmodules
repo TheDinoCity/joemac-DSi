@@ -1,0 +1,3 @@
+[submodule "joemac-decomp"]
+	path = joemac-decomp
+	url = https://github.com/TheDinoCity/joemac-decomp.git

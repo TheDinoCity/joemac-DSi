@@ -1,0 +1,7 @@
+# Never commit ROM data, or builds that have it inside (nitrofs/)
+*.bin
+*.gen
+nitrofs/
+build/
+*.nds
+*.elf
