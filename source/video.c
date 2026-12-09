@@ -4,7 +4,21 @@
  * The game hands over each frame decoded (vdp_frame_t: the VDP's planes,
  * scroll, window, sprites and palette). The DS has the same kinds of things -
  * tiled backgrounds, sprites, 16-colour palettes - so the frame is translated,
- * not drawn pixel by pixel:
+ * not drawn pixel by pixel. Two views (Select):
+ *
+ * Scaled (the start): all 320x224, shrunk to 256x192 by the affine hardware
+ * (4 of every 5 columns, 6 of every 7 lines):
+ *
+ *   BG2  plane A, low-priority cells       affine, 8-bit tiles, extended palettes
+ *   BG3  plane B, low-priority cells       affine
+ *   OBJ  in this order, front first: high sprites, plane A's high cells,
+ *        plane B's high cells (these shrunk in software onto the
+ *        backgrounds' grid, as plain sprites), low sprites (affine)
+ *
+ * High cells are few (under 10% of either plane, mostly under 5%), so they
+ * go as sprites, in runs of up to 4 cells.
+ *
+ * 1:1 (following the player, or a fixed part): a 256x192 window of it,
  *
  *   BG0  plane A, high-priority cells      (priority 0)
  *   BG1  plane B, high-priority cells      (priority 1)
@@ -12,49 +26,68 @@
  *   BG3  plane B, low-priority cells       (priority 3)
  *   OBJ  sprites: high priority 0, low priority 2
  *
- * which keeps the Mega Drive's order (high sprites, high A, high B, low
+ * Both keep the Mega Drive's order (high sprites, high A, high B, low
  * sprites, low A, low B, backdrop). A cell's priority picks which of its
- * plane's two backgrounds it goes on; the other gets an empty cell.
+ * plane's two maps it goes in; the other gets an empty cell.
  *
  * Tiles: the Mega Drive has 2048 tile numbers, a DS background 1024, so each
  * plane has a cache of 1024 DS tiles (slot 0 is kept empty), filled with the
  * tiles its name table uses; a tile is re-sent when the game rewrites it
- * (vdp_tile_dirty). A plane uses at most ~550 different tiles at once.
+ * (vdp_tile_dirty). A plane uses at most ~550 different tiles at once. The
+ * maps follow the name tables: a cell is redone when the game writes its
+ * entry.
  *
- * Scroll: per line, by HBlank DMA into the four BGxHOFS/VOFS registers.
- * Column vscroll (one boss) uses the column under the middle of the view.
- * The window (title, menus, cutscenes) is written into plane A's cells.
- *
- * The DS screen is 256x192 and the game's 320x224, so the screen shows a
- * part of it that follows the player (Select: or a fixed part).
+ * Scroll: per line, by HBlank DMA (1:1: into BGxHOFS/VOFS; scaled: into
+ * the affine backgrounds' reference points). Column vscroll (one boss) uses
+ * the column under the middle of the view. The window (title, menus,
+ * cutscenes) is written into plane A's cells.
  *
  * Everything is built into buffers in main RAM while the game runs, and
  * copied to the hardware at the DS's VBlank (an interrupt), so the game is
  * never held up by the display unless it is ahead of it.
+ *
+ * VRAM: banks A and B the backgrounds (0x06000000, 256 KB), E the sprites,
+ * F the extended palettes (BG2, BG3).
  */
+#include <stdio.h>
 #include <string.h>
 #include "dsi.h"
 
 #define VIEW_W 256
 #define VIEW_H 192
 
-/* Main background VRAM (bank A, 128 KB): BG n's map at screen base n*4
- * (8 KB each: room for 64x64); plane A's tiles at char base 2 (32 KB), plane
- * B's at char base 4. */
+/* the scaled view: source pixels per screen pixel, 8.8 */
+#define SCALE_X ((320 << 8) / VIEW_W)
+#define SCALE_Y ((224 << 8) / VIEW_H)
+
+/* 1:1: BG n's map at screen base n*4 (8 KB each: room for 64x64); plane A's
+ * tiles at char base 2 (32 KB), plane B's at char base 4 */
 #define MAP_BASE(n) ((n) * 4)
 #define CHAR_A 2
 #define CHAR_B 4
+/* scaled: the maps (64x64, 8 KB) at screen bases 0 and 4, the 8-bit tiles
+ * (64 KB) at char bases 1 and 5 */
+#define S_MAP(p) ((p) * 4)
+#define S_CHAR(p) (1 + (p) * 4)
 
 /* ---- Mega Drive tiles in DS order ---- */
-static uint32_t conv[2048][8];         /* left pixel in the low nibble */
+static uint32_t tiles[2048][8];        /* a word per row, the left pixel in the low nibble */
 
 static void convert(int t)
 {
     const uint8_t *s = &vdp_vram[t * 32];
     for (int i = 0; i < 8; i++, s += 4) {
         uint32_t w = s[0] | s[1] << 8 | s[2] << 16 | (uint32_t)s[3] << 24;
-        conv[t][i] = ((w >> 4) & 0x0F0F0F0F) | ((w & 0x0F0F0F0F) << 4);
+        tiles[t][i] = ((w >> 4) & 0x0F0F0F0F) | ((w & 0x0F0F0F0F) << 4);
     }
+}
+
+/* a row the other way round (a horizontal flip) */
+static inline uint32_t flip_row(uint32_t w)
+{
+    w = (w >> 16) | (w << 16);
+    w = ((w & 0x00FF00FF) << 8) | ((w >> 8) & 0x00FF00FF);
+    return ((w & 0x0F0F0F0F) << 4) | ((w >> 4) & 0x0F0F0F0F);
 }
 
 /* ---- the plane tile caches ----
@@ -105,15 +138,17 @@ static int slot_for(tcache_t *c, int t)
 }
 
 /* ---- what goes to the hardware at VBlank ---- */
-static uint16_t maps[4][64 * 64];
-static uint16_t bgsize;                /* BG_32x32 etc. (both planes are the same size) */
-static int map_words;                  /* of each map to send */
+static uint16_t maps[4][64 * 64];      /* 0/1: planes A/B high, 2/3: low (1:1's layout) */
+static uint16_t bgsize;                /* 1:1: BG_32x32 etc. (both planes are the same size) */
+static int map_words;                  /* 1:1: of each map to send */
+static int plane_cw, plane_ch;         /* the planes' size in cells (at most 64) */
 static uint16_t pal[256];              /* BG and OBJ: 4 palettes of 16 */
 static uint16_t oam[128 * 4];
 #define OBJ_UNITS 384                  /* 128-byte units of sprite tiles (48 KB) */
 static uint32_t obj_tiles[OBJ_UNITS * 32];
 static int obj_units;
 static int display_on;
+/* per line: 1:1 the 4 BGs' HOFS|VOFS<<16; scaled BG2's and BG3's X and Y (20.8) */
 static uint32_t hdma_build[(VIEW_H + 1) * 4], hdma_live[(VIEW_H + 1) * 4];
 static volatile int pending;           /* a frame is built and waits for VBlank */
 int frames_shown;
@@ -121,12 +156,18 @@ volatile int vblank_count;
 static uint16_t game_pal[64];          /* the game's colours as they are */
 const uint16_t *video_game_palette(void) { return game_pal; }
 
-/* ---- the view: which 256x192 of the 320x224 ---- */
+/* ---- the view ---- */
+enum { VIEW_SCALED, VIEW_FOLLOW, VIEW_TOP, VIEW_MIDDLE, VIEW_BOTTOM, VIEW_MODES };   /* (the first: the start) */
 static int view_x = 32, view_y = 16;
-static int view_mode;                  /* 0 follow the player, 1 top, 2 middle, 3 bottom */
-int video_view_x(void) { return view_x; }
-int video_view_y(void) { return view_y; }
-void video_cycle_view(void) { view_mode = (view_mode + 1) & 3; }
+static int view_mode;
+static int layout = -1;                /* the frame built: 0 1:1, 1 scaled */
+static int shown_layout = -1;          /* what the hardware is set up for */
+static int fresh;                      /* the layout changed: VRAM's tiles and maps start again */
+int video_view_x(void) { return view_mode == VIEW_SCALED ? 0 : view_x; }
+int video_view_y(void) { return view_mode == VIEW_SCALED ? 0 : view_y; }
+int video_view_w(void) { return view_mode == VIEW_SCALED ? VDP_W : VIEW_W; }
+int video_view_h(void) { return view_mode == VIEW_SCALED ? 224 : VIEW_H; }
+void video_cycle_view(void) { view_mode = (view_mode + 1) % VIEW_MODES; }
 
 static int clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -139,7 +180,7 @@ static void update_view(const vdp_frame_t *f)
     game_info(&gi);
     const game_player_t *p = gi.player[0].present ? &gi.player[0] : &gi.player[1];
     int follow = gi.playing && p->present && p->x;
-    if (view_mode == 0 && follow) {
+    if (view_mode == VIEW_FOLLOW && follow) {
         /* keep the player in the middle half of the view */
         int px = p->x - gi.camera_x, py = p->y - gi.camera_y;
         if (px < view_x + 80) view_x = px - 80;
@@ -148,23 +189,23 @@ static void update_view(const vdp_frame_t *f)
         if (py > view_y + VIEW_H - 64) view_y = py - (VIEW_H - 64);
     } else {
         view_x = maxx / 2;
-        view_y = view_mode == 1 ? 0 : view_mode == 3 ? maxy : maxy / 2;
+        view_y = view_mode == VIEW_TOP ? 0 : view_mode == VIEW_BOTTOM ? maxy : maxy / 2;
     }
     view_x = clamp(view_x, 0, maxx);
     view_y = clamp(view_y, 0, maxy);
 }
 
-/* ---- building a frame ----
- * The planes' cells are kept in step with the name tables: a cell is
- * redone when the game writes its name table entry (vdp_tile_dirty covers
- * all of VRAM, name tables too), or all of a plane's when it moves or
- * changes size. */
+/* ---- the planes' cells ----
+ * Kept in step with the name tables: a cell is redone when the game writes
+ * its name table entry (vdp_tile_dirty covers all of VRAM, name tables too),
+ * or all of a plane's when it moves or changes size. */
 static inline int map_index(int cx, int cy, int w)
 {
     return ((cy >> 5) * (w >> 5) + (cx >> 5)) * 1024 + (cy & 31) * 32 + (cx & 31);
 }
 
 static uint16_t cell_slot[2][64 * 64]; /* by map index */
+static int high_count[2];              /* a plane's high cells */
 static struct { uint16_t base; uint8_t w, h; } plane_was[2];
 static int maps_changed;
 
@@ -184,6 +225,7 @@ static void set_cell(int p, int i, uint16_t md)
     if (old) c->refs[old]--;
     cell_slot[p][i] = (uint16_t)s;
     uint16_t e = (uint16_t)(s | ((md >> 11) & 1) << 10 | ((md >> 12) & 1) << 11 | ((md >> 13) & 3) << 12);
+    high_count[p] += ((md & 0x8000) ? 1 : 0) - (maps[p][i] ? 1 : 0);
     if (md & 0x8000) { maps[p][i] = e; maps[p + 2][i] = 0; }
     else { maps[p + 2][i] = e; maps[p][i] = 0; }
     maps_changed = 1;
@@ -299,6 +341,8 @@ static void compose_planes(const vdp_frame_t *f)
     win_was = win_now;
 }
 
+/* ---- sprites ---- */
+
 /* DS sprite shape and size for w x h cells (1, 2 or 4 each) */
 static uint16_t obj_shape(int w, int h, uint16_t *size)
 {
@@ -308,11 +352,22 @@ static uint16_t obj_shape(int w, int h, uint16_t *size)
     return ATTR0_TALL;
 }
 
-static void compose_sprites(const vdp_frame_t *f)
+static int nobj;
+
+/* a sprite's attributes: (x, y) the DS box's top left */
+static void put_obj(int x, int y, int W, int H, int pal, int prio, int hf, int vf, int affine, int unit)
 {
-    int n = 0;
-    obj_units = 0;
-    for (int i = 0; i < f->sprite_count && n < 128; i++) {
+    uint16_t size, shape = obj_shape(W, H, &size);
+    uint16_t *o = &oam[nobj++ * 4];
+    o[0] = (uint16_t)((y & 0xFF) | ATTR0_COLOR_16 | shape | (affine ? ATTR0_ROTSCALE : 0));
+    o[1] = (uint16_t)((x & 0x1FF) | (affine ? ATTR1_ROTDATA(0) : (hf << 12 | vf << 13)) | size << 14);
+    o[2] = (uint16_t)(unit | ATTR2_PRIORITY(prio) | ATTR2_PALETTE(pal));
+}
+
+/* 1:1: the Mega Drive's sprites, the hardware flipping them */
+static void sprites_1to1(const vdp_frame_t *f)
+{
+    for (int i = 0; i < f->sprite_count && nobj < 128; i++) {
         const vdp_sprite_t *sp = &f->sprite[i];
         int x = sp->x - view_x, y = sp->y - view_y;
         if (x >= VIEW_W || x + sp->w * 8 <= 0 || y >= VIEW_H || y + sp->h * 8 <= 0) continue;
@@ -326,25 +381,171 @@ static void compose_sprites(const vdp_frame_t *f)
         int tile = sp->attr & 0x7FF;
         for (int r = 0; r < H; r++)
             for (int c = 0; c < W; c++, d += 8) {
-                if (r < sp->h && c < sp->w) memcpy(d, conv[(tile + c * sp->h + r) & 0x7FF], 32);
+                if (r < sp->h && c < sp->w) memcpy(d, tiles[(tile + c * sp->h + r) & 0x7FF], 32);
                 else memset(d, 0, 32);
             }
-        uint16_t size;
-        uint16_t shape = obj_shape(W, H, &size);
-        oam[n * 4 + 0] = (uint16_t)((y & 0xFF) | ATTR0_COLOR_16 | shape);
-        oam[n * 4 + 1] = (uint16_t)((x & 0x1FF) | hf << 12 | vf << 13 | size << 14);
-        oam[n * 4 + 2] = (uint16_t)(obj_units | ATTR2_PRIORITY((sp->attr & 0x8000) ? 0 : 2) |
-                                    ATTR2_PALETTE((sp->attr >> 13) & 3));
+        put_obj(x, y, W, H, (sp->attr >> 13) & 3, (sp->attr & 0x8000) ? 0 : 2, hf, vf, 0, obj_units);
         obj_units += units;
-        n++;
     }
-    for (; n < 128; n++) oam[n * 4 + 0] = ATTR0_DISABLED;
 }
 
-static void compose_scroll(const vdp_frame_t *f)
+/* ---- scaled: sprites and high cells shrunk in software ----
+ * The backgrounds drop the same columns and lines everywhere (screen pixel
+ * x shows the game's x * SCALE_X >> 8; line l, l * SCALE_Y >> 8). Affine
+ * sprites would drop their own, about their middles, which loses a
+ * different row of each (an 8-pixel digit missing its middle row isn't a
+ * digit), so sprites and high cells are shrunk here on the same grid and
+ * shown as plain sprites. */
+/* the first screen pixel whose game pixel is at or after g */
+static int to_screen(int g, int scale)
 {
-    int col = (view_x + VIEW_W / 2) >> 4;
-    if (col > 19) col = 19;
+    int s = g >= 0 ? (g * 256 + scale - 1) / scale : -((-g * 256) / scale);
+    while (((s * scale) >> 8) < g) s++;
+    while (s > -64 && (((s - 1) * scale) >> 8) >= g) s--;
+    return s;
+}
+
+/* A sprite (or run of cells) w x h game pixels at gx, gy, shrunk into one
+ * plain sprite of up to 32x32. row(ctx, y, words) gives its row y as up to
+ * 4 tile rows, left to right, flips done. */
+typedef void (*rows_fn)(const void *ctx, int y, uint32_t words[4]);
+ITCM_CODE ARM_CODE static void shrunk_obj(int gx, int gy, int w, int h, int pal, rows_fn row, const void *ctx)
+{
+    int sx0 = to_screen(gx, SCALE_X), sx1 = to_screen(gx + w, SCALE_X);
+    int sy0 = to_screen(gy, SCALE_Y), sy1 = to_screen(gy + h, SCALE_Y);
+    if (sx0 < -32) sx0 = -32;
+    int ow = sx1 - sx0, oh = sy1 - sy0;
+    if (ow <= 0 || oh <= 0 || sx0 >= VIEW_W || sx1 <= 0 || sy0 >= VIEW_H || sy1 <= 0) return;
+    if (ow > 32) ow = 32;
+    if (oh > 32) oh = 32;
+    int W = (ow + 7) >> 3, H = (oh + 7) >> 3;
+    if (W == 3) W = 4;
+    if (H == 3) H = 4;
+    int units = (W * H + 3) / 4;
+    if (nobj >= 128 || obj_units + units > OBJ_UNITS) return;
+    /* each screen column's game column: which tile row word, which nibble */
+    uint8_t word[32], shift[32];
+    for (int x = 0; x < ow; x++) {
+        int gxx = (((sx0 + x) * SCALE_X) >> 8) - gx;
+        word[x] = (uint8_t)(gxx >> 3);
+        shift[x] = (uint8_t)((gxx & 7) * 4);
+    }
+    uint32_t *d = &obj_tiles[obj_units * 32];
+    memset(d, 0, (size_t)units * 128);
+    for (int y = 0; y < oh; y++) {
+        uint32_t words[4];
+        row(ctx, (((sy0 + y) * SCALE_Y) >> 8) - gy, words);
+        uint32_t *out = &d[((y >> 3) * W) * 8 + (y & 7)];
+        for (int x0 = 0; x0 < ow; x0 += 8) {
+            uint32_t acc = 0;
+            for (int x = x0; x < x0 + 8 && x < ow; x++)
+                acc |= ((words[word[x]] >> shift[x]) & 15) << ((x & 7) * 4);
+            out[(x0 >> 3) * 8] = acc;
+        }
+    }
+    put_obj(sx0, sy0, W, H, pal, 2, 0, 0, 0, obj_units);
+    obj_units += units;
+}
+
+ITCM_CODE ARM_CODE static void sprite_rows(const void *ctx, int y, uint32_t words[4])
+{
+    const vdp_sprite_t *sp = ctx;
+    int hf = (sp->attr >> 11) & 1, vf = (sp->attr >> 12) & 1, tile = sp->attr & 0x7FF;
+    int r = y >> 3, sr = vf ? sp->h - 1 - r : r, ty = vf ? 7 - (y & 7) : (y & 7);
+    for (int c = 0; c < sp->w; c++) {
+        int sc = hf ? sp->w - 1 - c : c;
+        uint32_t w = tiles[(tile + sc * sp->h + sr) & 0x7FF][ty];
+        words[c] = hf ? flip_row(w) : w;
+    }
+}
+
+/* where an affine sprite's box (the game's x, y; W x H pixels) goes: the
+ * hardware shrinks it about its middle */
+static int scale_div(int v, int s) { return v >= 0 ? v * 256 / s : -((-v * 256 + s - 1) / s); }
+static void scaled_box(int x, int y, int W, int H, int *sx, int *sy)
+{
+    *sx = scale_div(2 * x + W, SCALE_X) / 2 - W / 2;
+    *sy = scale_div(2 * y + H, SCALE_Y) / 2 - H / 2;
+}
+
+/* scaled: a Mega Drive sprite. soft: shrunk here, on the backgrounds' grid
+ * (the high-priority ones: the HUD, text); else an affine sprite, the
+ * hardware shrinking it (the characters: a row dropped about their own
+ * middle doesn't show), its flips done in its tiles (affine sprites have
+ * no flip bits). */
+static void sprite_scaled(const vdp_sprite_t *sp, int soft)
+{
+    if (sp->x >= 320 || sp->x + sp->w * 8 <= 0 || sp->y >= 224 || sp->y + sp->h * 8 <= 0) return;
+    if (soft) { shrunk_obj(sp->x, sp->y, sp->w * 8, sp->h * 8, (sp->attr >> 13) & 3, sprite_rows, sp); return; }
+    int W = sp->w == 3 ? 4 : sp->w, H = sp->h == 3 ? 4 : sp->h;
+    int units = (W * H + 3) / 4;
+    if (nobj >= 128 || obj_units + units > OBJ_UNITS) return;
+    int hf = (sp->attr >> 11) & 1, vf = (sp->attr >> 12) & 1, tile = sp->attr & 0x7FF;
+    uint32_t *d = &obj_tiles[obj_units * 32];
+    for (int r = 0; r < H; r++)
+        for (int c = 0; c < W; c++, d += 8) {
+            if (r >= sp->h || c >= sp->w) { memset(d, 0, 32); continue; }
+            int sc = hf ? sp->w - 1 - c : c, sr = vf ? sp->h - 1 - r : r;
+            const uint32_t *t = tiles[(tile + sc * sp->h + sr) & 0x7FF];
+            for (int y = 0; y < 8; y++) {
+                uint32_t w = t[vf ? 7 - y : y];
+                d[y] = hf ? flip_row(w) : w;
+            }
+        }
+    int x, y;
+    scaled_box(sp->x, sp->y, W * 8, H * 8, &x, &y);
+    put_obj(x, y, W, H, (sp->attr >> 13) & 3, 2, 0, 0, 1, obj_units);
+    obj_units += units;
+}
+
+typedef struct { const uint32_t *t[4]; uint8_t hf[4], vf[4]; } run_t;   /* a run of high cells */
+ITCM_CODE ARM_CODE static void run_rows(const void *ctx, int y, uint32_t words[4])
+{
+    const run_t *r = ctx;
+    for (int c = 0; c < 4; c++) {
+        if (!r->t[c]) { words[c] = 0; continue; }
+        uint32_t w = r->t[c][r->vf[c] ? 7 - y : y];
+        words[c] = r->hf[c] ? flip_row(w) : w;
+    }
+}
+
+/* scaled: plane p's high cells on the screen, as sprites of up to 4 cells
+ * in a row (one palette each) */
+static void high_cells_scaled(const vdp_frame_t *f, int p)
+{
+    if (!high_count[p]) return;
+    int w = plane_cw, h = plane_ch;
+    int vs = f->vscroll[p][f->vscroll_columns ? 10 : 0];   /* (column vscroll: the middle column's) */
+    const uint16_t *hi = maps[p];
+    for (int pr = vs >> 3; pr <= (vs + 223) >> 3; pr++) {
+        int y = pr * 8 - vs;                   /* the row's top on the game's screen */
+        int line = clamp(y + 4, 0, f->height - 1);
+        int px0 = (-f->hscroll[p][line]) & (w * 8 - 1);
+        int fx = px0 & 7, cx0 = px0 >> 3, cy = pr & (h - 1);
+        for (int i = 0; i <= 40;) {
+            uint16_t e = hi[map_index((cx0 + i) & (w - 1), cy, w)];
+            if (!e) { i++; continue; }
+            run_t run;                         /* a run of high cells with the same palette */
+            memset(&run, 0, sizeof run);
+            int n = 0;
+            for (; n < 4 && i + n <= 40; n++) {
+                uint16_t ce = hi[map_index((cx0 + i + n) & (w - 1), cy, w)];
+                if (!ce || (ce >> 12) != (e >> 12)) break;
+                int g = cache[p].gen_of[ce & 0x3FF];
+                run.t[n] = g == 0xFFFF ? NULL : tiles[g];
+                run.hf[n] = (ce >> 10) & 1; run.vf[n] = (ce >> 11) & 1;
+            }
+            if (nobj >= 128) return;
+            shrunk_obj(i * 8 - fx, y, n * 8, 8, (e >> 12) & 3, run_rows, &run);
+            i += n;
+        }
+    }
+}
+
+/* ---- scroll ---- */
+static void scroll_1to1(const vdp_frame_t *f)
+{
+    int col = clamp((view_x + VIEW_W / 2) >> 4, 0, 19);
     int vs[2];
     for (int p = 0; p < 2; p++) vs[p] = f->vscroll_columns ? f->vscroll[p][col] : f->vscroll[p][0];
     for (int l = 0; l <= VIEW_H; l++) {
@@ -359,12 +560,60 @@ static void compose_scroll(const vdp_frame_t *f)
     }
 }
 
+/* scaled: line l shows the game's line l * SCALE_Y >> 8; the affine
+ * backgrounds' reference point for it is (-hscroll, line + vscroll). A
+ * table per background (a DMA channel each): X, Y a line */
+#define HS_TABLE(p) (&hdma_build[(p) * (VIEW_H + 1) * 2])
+static void scroll_scaled(const vdp_frame_t *f)
+{
+    for (int p = 0; p < 2; p++) {
+        int vs = f->vscroll[p][f->vscroll_columns ? 10 : 0];
+        uint32_t *e = HS_TABLE(p);
+        for (int l = 0; l <= VIEW_H; l++, e += 2) {
+            int gl = (l * SCALE_Y) >> 8;
+            if (gl >= f->height) gl = f->height - 1;
+            e[0] = (uint32_t)(-f->hscroll[p][gl] * 256);
+            e[1] = (uint32_t)((gl + vs) * 256);
+        }
+    }
+}
+
+/* ---- each frame ---- */
+
+/* Frame skipping: the game's frame n is due at refresh due + n; a frame that
+ * comes after its refresh isn't drawn (at most 3 in a row), so the game
+ * keeps its speed if drawing can't. */
+static int due;
+static int skipped;
+int video_skipped;                     /* (a count, for the HUD) */
+
+static void start_again(void)          /* a new layout: the caches and maps afresh */
+{
+    for (int p = 0; p < 2; p++) cache_reset(&cache[p]);
+    memset(cell_slot, 0, sizeof cell_slot);
+    memset(maps, 0, sizeof maps);
+    memset(high_count, 0, sizeof high_count);
+    memset(covered, 0, sizeof covered);
+    memset(plane_was, 0, sizeof plane_was);
+    memset(&win_was, 0xFF, sizeof win_was);
+    fresh = 1;
+}
+
 void video_frame(const vdp_frame_t *f)
 {
     uint32_t t0 = prof_now();
+    due++;
+    int late = vblank_count - due;
+    if (late > 8 || late < -2) { due = vblank_count; late = 0; }   /* (a pause, a load: start again) */
+    if (late > 0 && skipped < 3 && pending) {  /* behind, and the last one still waits: */
+        skipped++; video_skipped++;            /* skip this one (VRAM's changes wait for the next) */
+        return;
+    }
     while (pending) swiWaitForVBlank();        /* the last frame isn't on the screen yet */
     uint32_t t1 = prof_now();
-    prof_add(PROF_WAIT, t1 - t0);
+    prof_add(PROF_WAIT, (uint16_t)(t1 - t0));
+
+    /* the tiles the game wrote (and, from them, the name table pieces) */
     ndirty = 0;
     for (int t = 0; t < 2048; t++)
         if (vdp_tile_dirty[t]) {
@@ -373,19 +622,36 @@ void video_frame(const vdp_frame_t *f)
             convert(t);
             for (int p = 0; p < 2; p++) if (cache[p].slot_of[t]) enqueue(&cache[p], cache[p].slot_of[t]);
         }
-    int w = f->plane[0].w > 32 ? 64 : 32, h = f->plane[0].h > 32 ? 64 : 32;
-    bgsize = w == 64 ? (h == 64 ? BG_64x64 : BG_64x32) : (h == 64 ? BG_32x64 : BG_32x32);
-    map_words = w * h / 2;
+    int want = view_mode == VIEW_SCALED;
+    if (want != layout) { layout = want; start_again(); }
+    plane_cw = plane_w(f, 0) > 32 ? 64 : 32;
+    plane_ch = plane_h(f, 0) > 32 ? 64 : 32;
+    bgsize = plane_cw == 64 ? (plane_ch == 64 ? BG_64x64 : BG_64x32) : (plane_ch == 64 ? BG_32x64 : BG_32x32);
+    map_words = plane_cw * plane_ch / 2;
     compose_planes(f);                         /* (even blanked: it follows the name tables' writes) */
     display_on = f->display;
+    nobj = 0;
+    obj_units = 0;
     if (display_on) {
-        update_view(f);
-        compose_sprites(f);
-        compose_scroll(f);
+        if (layout) {
+            for (int i = 0; i < f->sprite_count; i++)
+                if (f->sprite[i].attr & 0x8000) sprite_scaled(&f->sprite[i], 1);
+            high_cells_scaled(f, 0);
+            high_cells_scaled(f, 1);
+            for (int i = 0; i < f->sprite_count; i++)
+                if (!(f->sprite[i].attr & 0x8000)) sprite_scaled(&f->sprite[i], 0);
+            scroll_scaled(f);
+        } else {
+            update_view(f);
+            sprites_1to1(f);
+            scroll_1to1(f);
+        }
         for (int i = 0; i < 64; i++) pal[i] = game_pal[i] = f->palette[i];
         pal[0] = f->palette[f->backdrop & 63];
     }
-    prof_add(PROF_VIDEO, prof_now() - t1);
+    for (int n = nobj; n < 128; n++) oam[n * 4 + 0] = ATTR0_DISABLED;
+    skipped = 0;
+    prof_add(PROF_VIDEO, prof_since(t1));
     pending = 1;
 }
 
@@ -398,54 +664,139 @@ static void copy32(volatile uint32_t *d, const uint32_t *s, int n)
 static void start_hdma(void)
 {
     DMA_CR(0) = 0;
+    DMA_CR(2) = 0;
+    if (shown_layout == 1) {                   /* scaled: BG2's and BG3's X and Y, a table each */
+        const uint32_t *t2 = hdma_live, *t3 = &hdma_live[(VIEW_H + 1) * 2];
+        REG_BG2X = (int32_t)t2[0]; REG_BG2Y = (int32_t)t2[1];   /* line 0 */
+        REG_BG3X = (int32_t)t3[0]; REG_BG3Y = (int32_t)t3[1];
+        DMA_SRC(0) = (uint32_t)&t2[2];
+        DMA_DEST(0) = (uint32_t)&REG_BG2X;
+        DMA_CR(0) = DMA_ENABLE | DMA_REPEAT | DMA_START_HBL | DMA_32_BIT | DMA_DST_RESET | 2;
+        DMA_SRC(2) = (uint32_t)&t3[2];
+        DMA_DEST(2) = (uint32_t)&REG_BG3X;
+        DMA_CR(2) = DMA_ENABLE | DMA_REPEAT | DMA_START_HBL | DMA_32_BIT | DMA_DST_RESET | 2;
+        return;
+    }
     copy32((volatile uint32_t *)&REG_BG0HOFS, hdma_live, 4);   /* line 0 */
     DMA_SRC(0) = (uint32_t)&hdma_live[4];
     DMA_DEST(0) = (uint32_t)&REG_BG0HOFS;
     DMA_CR(0) = DMA_ENABLE | DMA_REPEAT | DMA_START_HBL | DMA_32_BIT | DMA_DST_RESET | 4;
 }
 
+/* 4-bit tile rows (a word each) as 8-bit pixels (two words each) */
+static void send_tile8(volatile uint32_t *d, const uint32_t *s)
+{
+    for (int y = 0; y < 8; y++) {
+        uint32_t w = s[y];
+        d[2 * y] = (w & 0xF) | (w >> 4 & 0xF) << 8 | (w >> 8 & 0xF) << 16 | (w >> 12 & 0xF) << 24;
+        w >>= 16;
+        d[2 * y + 1] = (w & 0xF) | (w >> 4 & 0xF) << 8 | (w >> 8 & 0xF) << 16 | (w >> 12 & 0xF) << 24;
+    }
+}
+
+static uint16_t ext_pal_sent[64];       /* the extended palettes' colours as last set */
+static int ext_pal_ok;
+
 static void commit(void)
 {
+    static const uint32_t zero[16];
+    if (layout != shown_layout) {
+        shown_layout = layout;
+        ext_pal_ok = 0;
+    }
+    if (fresh) {                               /* (slot 0 is the empty tile) */
+        fresh = 0;
+        if (layout) {
+            for (int p = 0; p < 2; p++) copy32((volatile uint32_t *)BG_TILE_RAM(S_CHAR(p)), zero, 16);
+        } else {
+            copy32((volatile uint32_t *)BG_TILE_RAM(CHAR_A), zero, 8);
+            copy32((volatile uint32_t *)BG_TILE_RAM(CHAR_B), zero, 8);
+        }
+    }
     if (!display_on) {
         REG_DISPCNT = MODE_0_2D;               /* (backdrop only) */
         BG_PALETTE[0] = 0;
         return;
     }
+    /* the tiles */
     for (int p = 0; p < 2; p++) {
         tcache_t *c = &cache[p];
-        uint32_t *base = (uint32_t *)BG_TILE_RAM(p ? CHAR_B : CHAR_A);
+        volatile uint32_t *base = (volatile uint32_t *)BG_TILE_RAM(layout ? S_CHAR(p) : (p ? CHAR_B : CHAR_A));
         for (int i = 0; i < c->nq; i++) {
             int s = c->queue[i];
             c->queued[s] = 0;
-            if (c->gen_of[s] != 0xFFFF) copy32(base + s * 8, conv[c->gen_of[s]], 8);
+            if (c->gen_of[s] == 0xFFFF) continue;
+            if (layout) send_tile8(base + s * 16, tiles[c->gen_of[s]]);
+            else copy32(base + s * 8, tiles[c->gen_of[s]], 8);
         }
         c->nq = 0;
     }
+    /* the maps */
     if (maps_changed) {
-        DC_FlushRange(maps, sizeof maps);
-        for (int b = 0; b < 4; b++) dmaCopyWords(1, maps[b], BG_MAP_RAM(MAP_BASE(b)), (uint32_t)map_words * 4);
         maps_changed = 0;
+        if (layout) {                          /* the low maps, 64x64 in rows (repeating the plane to fill it) */
+            for (int p = 0; p < 2; p++) {
+                volatile uint16_t *m = (volatile uint16_t *)BG_MAP_RAM(S_MAP(p));
+                for (int y = 0; y < 64; y++)
+                    for (int x = 0; x < 64; x += 2) {
+                        const uint16_t *src = maps[p + 2];
+                        uint16_t a = src[map_index(x & (plane_cw - 1), y & (plane_ch - 1), plane_cw)];
+                        uint16_t b = src[map_index((x + 1) & (plane_cw - 1), y & (plane_ch - 1), plane_cw)];
+                        *(volatile uint32_t *)&m[y * 64 + x] = (uint32_t)a | (uint32_t)b << 16;
+                    }
+            }
+        } else {
+            DC_FlushRange(maps, sizeof maps);
+            for (int b = 0; b < 4; b++) dmaCopyWords(1, maps[b], BG_MAP_RAM(MAP_BASE(b)), (uint32_t)map_words * 4);
+        }
     }
+    /* the sprites */
     if (obj_units) {
         DC_FlushRange(obj_tiles, (uint32_t)obj_units * 128);
         dmaCopyWords(1, obj_tiles, SPRITE_GFX, (uint32_t)obj_units * 128);
     }
     copy32((volatile uint32_t *)OAM, (const uint32_t *)oam, 256);
     for (int i = 0; i < 64; i++) BG_PALETTE[i] = SPRITE_PALETTE[i] = pal[i];
-    for (int b = 0; b < 4; b++)
-        BGCTRL[b] = (uint16_t)(bgsize | BG_COLOR_16 | BG_MAP_BASE(MAP_BASE(b)) |
-                               BG_TILE_BASE((b & 1) ? CHAR_B : CHAR_A) | BG_PRIORITY(b));
     memcpy(hdma_live, hdma_build, sizeof hdma_live);
     DC_FlushRange(hdma_live, sizeof hdma_live);
-    REG_DISPCNT = MODE_0_2D | DISPLAY_BG0_ACTIVE | DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE |
-                  DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D | DISPLAY_SPR_1D_SIZE_128;
+    if (layout) {
+        /* the extended palettes (palette n of BG2's and BG3's: the game's line n) */
+        if (!ext_pal_ok || memcmp(ext_pal_sent, game_pal, sizeof ext_pal_sent)) {
+            vramSetBankF(VRAM_F_LCD);
+            volatile uint16_t *ext = (volatile uint16_t *)VRAM_F;
+            for (int slot = 0; slot < 2; slot++)
+                for (int l = 0; l < 4; l++)
+                    for (int c = 0; c < 16; c++) ext[slot * 4096 + l * 256 + c] = game_pal[l * 16 + c];
+            vramSetBankF(VRAM_F_BG_EXT_PALETTE_SLOT23);
+            memcpy(ext_pal_sent, game_pal, sizeof ext_pal_sent);
+            ext_pal_ok = 1;
+        }
+        for (int p = 0; p < 2; p++)
+            BGCTRL[2 + p] = (uint16_t)(BG_RS_64x64 | BG_WRAP_ON | BG_MAP_BASE(S_MAP(p)) |
+                                       BG_TILE_BASE(S_CHAR(p)) | BG_PRIORITY(2 + p));
+        REG_BG2PA = REG_BG3PA = SCALE_X;
+        REG_BG2PB = REG_BG3PB = 0;
+        REG_BG2PC = REG_BG3PC = 0;
+        REG_BG2PD = REG_BG3PD = SCALE_Y;
+        OAM[3] = SCALE_X; OAM[7] = 0; OAM[11] = 0; OAM[15] = SCALE_Y;   /* the sprites' matrix 0 */
+        REG_DISPCNT = MODE_5_2D | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE |
+                      DISPLAY_SPR_1D | DISPLAY_SPR_1D_SIZE_128 | DISPLAY_BG_EXT_PALETTE;
+    } else {
+        for (int b = 0; b < 4; b++)
+            BGCTRL[b] = (uint16_t)(bgsize | BG_COLOR_16 | BG_MAP_BASE(MAP_BASE(b)) |
+                                   BG_TILE_BASE((b & 1) ? CHAR_B : CHAR_A) | BG_PRIORITY(b));
+        REG_DISPCNT = MODE_0_2D | DISPLAY_BG0_ACTIVE | DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE |
+                      DISPLAY_BG3_ACTIVE | DISPLAY_SPR_ACTIVE | DISPLAY_SPR_1D | DISPLAY_SPR_1D_SIZE_128;
+    }
 }
 
 static void on_vblank_irq(void)
 {
     vblank_count++;
     if (pending) {
+        uint32_t t = prof_now();
         commit();
+        prof_add(PROF_IRQ, prof_since(t));
         frames_shown++;
         pending = 0;
     }
@@ -455,10 +806,12 @@ static void on_vblank_irq(void)
 void video_init(void)
 {
     videoSetMode(MODE_0_2D);
-    vramSetBankA(VRAM_A_MAIN_BG);
-    vramSetBankB(VRAM_B_MAIN_SPRITE);
+    vramSetBankA(VRAM_A_MAIN_BG_0x06000000);
+    vramSetBankB(VRAM_B_MAIN_BG_0x06020000);
+    vramSetBankE(VRAM_E_MAIN_SPRITE);
+    vramSetBankF(VRAM_F_BG_EXT_PALETTE_SLOT23);
     lcdMainOnTop();
-    memset(BG_GFX, 0, 128 * 1024);
+    memset(BG_GFX, 0, 256 * 1024);
     for (int p = 0; p < 2; p++) cache_reset(&cache[p]);
     for (int i = 0; i < 128; i++) OAM[i * 4] = ATTR0_DISABLED;
     irqSet(IRQ_VBLANK, on_vblank_irq);

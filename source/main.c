@@ -57,7 +57,7 @@ static void on_vblank(const vdp_frame_t *f)
 {
     uint32_t t = prof_now();
     video_frame(f);
-    t_hooks += prof_now() - t;
+    t_hooks += prof_since(t);
 }
 
 static void on_frame(void)
@@ -66,9 +66,10 @@ static void on_frame(void)
     input_update();
     bottom_update();
     uint32_t t1 = prof_now();
-    prof_add(PROF_BOTTOM, t1 - t0);
-    t_hooks += t1 - t0;
-    prof_add(PROF_GAME, (t1 - t_last) - t_hooks);    /* the rest: the game itself */
+    uint32_t bottom = (uint16_t)(t1 - t0), all = (uint16_t)(t1 - t_last);
+    prof_add(PROF_BOTTOM, bottom);
+    t_hooks += bottom;
+    prof_add(PROF_GAME, all > t_hooks ? all - t_hooks : 0);   /* the rest: the game itself */
     t_hooks = 0;
     t_last = t1;
     if (++prof_frames == 60) {
@@ -81,7 +82,7 @@ static void on_safe_point(void)
 {
     uint32_t t = prof_now();
     rewind_safe_point();
-    t_hooks += prof_now() - t;
+    t_hooks += prof_since(t);
 }
 
 int main(void)
@@ -106,13 +107,14 @@ int main(void)
     if (!game_load_rom(path)) fatal("Couldn't read %s", path);
 
     setenv("Z80_SOLO", "1", 1);            /* the sound driver's C alone (no rolling back) */
-    game_software_render(0);
     game_audio_enable(0);
+    game_software_render(0);               /* (the DS draws it: video.c) */
     rewind_init();
     video_init();
     consoleClear();
 
-    cpuStartTiming(0);
+    TIMER2_DATA = 0;
+    TIMER2_CR = TIMER_ENABLE | TIMER_DIV_64;
     t_last = prof_now();
     game_hooks_t hooks = { on_frame, on_vblank, on_safe_point };
     game_run(&hooks);                      /* never returns */

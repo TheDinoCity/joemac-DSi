@@ -9,18 +9,24 @@
 void fatal(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 extern int frames_shown;                 /* frames committed to the screen */
 
-/* main.c: time per frame (in 33.5 MHz ticks, averaged over the last second) */
-enum { PROF_VIDEO, PROF_WAIT, PROF_BOTTOM, PROF_GAME, PROF_N };
+/* main.c: time per frame, averaged over the last second, in ticks of a
+ * free-running 16-bit timer (33.5 MHz / 64 = 524 kHz: it wraps every 125 ms,
+ * so a time is taken with prof_since) */
+enum { PROF_VIDEO, PROF_WAIT, PROF_BOTTOM, PROF_GAME, PROF_IRQ, PROF_N };
 extern uint32_t prof_avg[PROF_N];
 void prof_add(int which, uint32_t ticks);
-static inline uint32_t prof_now(void) { return cpuGetTiming(); }
+static inline uint32_t prof_now(void) { return TIMER2_DATA; }
+static inline uint32_t prof_since(uint32_t t) { return (uint16_t)(TIMER2_DATA - t); }
+#define PROF_MS10(t) ((int)((t) * 10 / 524))   /* ticks to tenths of a millisecond */
 
 /* video.c: the top screen, drawn by the DS's 2D engine from the decoded frame */
 void video_init(void);
 void video_frame(const vdp_frame_t *f);  /* (the vblank hook) */
-void video_cycle_view(void);             /* Select: which part of the 224 lines to show */
+void video_cycle_view(void);             /* Select: all of it scaled, following the player, top, middle, bottom */
 int  video_view_x(void);                 /* the shown part's left edge in game screen pixels */
 int  video_view_y(void);
+int  video_view_w(void);                 /* its size in game screen pixels */
+int  video_view_h(void);
 const uint16_t *video_game_palette(void); /* the game's 64 colours (BGR555) */
 extern volatile int vblank_count;
 

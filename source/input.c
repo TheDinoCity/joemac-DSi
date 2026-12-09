@@ -3,8 +3,8 @@
  *
  *   D-pad  D-pad            B  C (jump)           Start   Start
  *   A      B (fire)         Y  A (big jump)       X       B (fire)
- *   L      rewind (held)    Select  which part of the screen to show
- *   R      the map's zoom
+ *   L      rewind (held)    Select  the view: scaled, 1:1 following, top, middle, bottom
+ *   R      the map: following the player, or the whole stage
  */
 #include "dsi.h"
 
@@ -31,6 +31,9 @@ static uint32_t autoplay(uint32_t held)
     if (f < 1600) return held;
 #endif
     if (f < 1100) return held;
+#ifdef AUTOPLAY_FOLLOW
+    if (f >= 1150 && f < 1152) held |= KEY_SELECT;   /* (the 1:1 view, following the player) */
+#endif
     static int rewound;                        /* L for a while, once (rewind's test) */
     if (f >= 1800 && rewound < 150) { rewound++; return held | KEY_L; }
     held |= KEY_RIGHT;
@@ -44,10 +47,12 @@ void input_update(void)
 {
     scanKeys();
     keys_held = keysHeld();
-    keys_down = keysDown();
 #ifdef AUTOPLAY
     keys_held = autoplay(keys_held);
 #endif
+    static uint32_t was;
+    keys_down = keys_held & ~was;              /* (pressed since the last frame) */
+    was = keys_held;
     uint16_t pad = 0;
     if (keys_held & KEY_UP) pad |= GAME_BTN_UP;
     if (keys_held & KEY_DOWN) pad |= GAME_BTN_DOWN;

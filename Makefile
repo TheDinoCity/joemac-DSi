@@ -59,7 +59,7 @@ LIBDIRS     := $(BLOCKSDS)/libs/libnds
 INCLUDES    := -I$(P)/runtime -I$(P)/api -I$(GEN) $(foreach d,$(LIBDIRS),-I$(d)/include)
 OPT         ?= -O2
 ifneq ($(AUTOPLAY),)
-DEFINES     += -DAUTOPLAY $(if $(STAGE),-DAUTOPLAY_STAGE=$(STAGE))
+DEFINES     += -DAUTOPLAY $(if $(STAGE),-DAUTOPLAY_STAGE=$(STAGE)) $(if $(FOLLOW),-DAUTOPLAY_FOLLOW)
 endif
 CFLAGS      := $(OPT) -Wall -Wno-unused-function -ffunction-sections -fdata-sections \
                $(ARCH) $(DEFINES) $(INCLUDES) -specs=$(SPECS)

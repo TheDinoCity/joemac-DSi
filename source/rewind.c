@@ -24,8 +24,11 @@ void rewind_init(void)
     int want = isDSiMode() ? 48 : 4;          /* ~6.7 MB / ~0.6 MB */
     ring = calloc((size_t)want, sizeof *ring);
     if (!ring) return;
+    /* (leaving some memory for everything else: the map, the console...) */
+    void *spare = malloc(256 * 1024);
     for (cap = 0; cap < want; cap++)
         if (!(ring[cap] = malloc(size))) break;
+    free(spare);
 }
 
 int rewind_active(void) { return active; }

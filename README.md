@@ -54,12 +54,19 @@ DSi's SD card (`sd:`) or a flashcart's (`fat:`).
 | Y | A (big jump) |
 | Start | Start |
 | **L** (hold) | rewind |
-| **Select** | which part of the 320x224 screen to show: following the player, top, middle, bottom |
-| **R** | the map's zoom: whole stage, 2x, 4x |
+| **Select** | the view: the whole screen scaled (the start), then 1:1 following the player, 1:1 top, middle, bottom |
+| **R** | the map: filling its area and following the player (the start), or the whole stage |
 
-The DS screen is 256x192 and the Genesis one is 320x224, so the top screen
-shows a window of the game that follows the player. The bottom screen's
-map draws a green frame around what the top screen shows.
+The DS screen is 256x192 and the Genesis one is 320x224. The scaled view
+shrinks the whole screen to fit (dropping 1 column in 5 and 1 line in 7);
+the 1:1 views show a 256x192 window of it, sharp but cut at the edges.
+
+The bottom screen has a card per player (score, lives, health bar), the
+stage's map with the players (white, cyan), enemies (red) and items
+(yellow) as dots and a green frame around what the top screen shows, and a
+status line: the stage, frames a second (the game's / shown: fewer shown
+means frames skipped) and the time a frame takes in ms (`g` the game, `v`
+building the top screen, `b` the bottom screen).
 
 ## How it works
 
@@ -72,8 +79,8 @@ the DS side, in `source/`:
 | File | |
 |---|---|
 | `main.c` | Start-up: finds and loads the ROM, then hands over to the game (`game_run`), which calls back three hooks |
-| `video.c` | The top screen. Each frame (`vdp_frame_t`) becomes four text backgrounds (plane A/B x high/low priority), sprites and palettes. A per-plane tile cache maps the Genesis's 2048 tile numbers onto the DS's 1024. Only cells whose name table entries the game rewrote are rebuilt. Line scroll comes from HBlank DMA. Everything is built in RAM and copied at VBlank |
-| `bottom.c` | The bottom screen: the stage map (`game_level_map`) as an 8-bit bitmap, with the players, enemies, items and the view as dots and a frame, plus a text HUD |
+| `video.c` | The top screen, drawn by the DS's 2D hardware from each frame (`vdp_frame_t`): no pixel drawing. 1:1: four text backgrounds (plane A/B x high/low priority) and sprites. Scaled: the planes' low cells on the two affine backgrounds (8-bit tiles, extended palettes), shrunk by the hardware; their high cells (under 10%) and the high-priority sprites (the HUD) shrunk in software onto the same grid, as sprites; the other sprites affine. A per-plane tile cache maps the Genesis's 2048 tile numbers onto the DS's 1024, and only cells whose name table entries the game rewrote are rebuilt. Line scroll by HBlank DMA. Built in RAM, copied at VBlank; a frame that falls behind is skipped (the game keeps its speed) |
+| `bottom.c` | The bottom screen: the players' cards, the stage map (`game_level_map`) as an 8-bit bitmap with sprites for the dots and the view's frame, and the status line |
 | `rewind.c` | Snapshots of the whole machine (`game_state_save`) every 8 frames into a ring. Holding L restores them in reverse |
 | `input.c` | The buttons, and `AUTOPLAY` (below) |
 | `stubs.c` | What the runtime has that the DS build leaves out: no 68000 interpreter (every routine is C), no checker tables |
@@ -91,20 +98,18 @@ in an emulator without input (desmume runs it in DS mode). For a local
 build with the ROM inside, put it in `nitrofs/baserom.bin`. That folder is
 git-ignored: never share such a build.
 
-The bottom line of the bottom screen shows the time a frame takes, in
-microseconds: `g` the game, `v` building the top screen, `b` the bottom
-screen, `w` waiting for the display.
+`FOLLOW=1` (with `AUTOPLAY=1`) switches to the 1:1 view as it starts
+playing.
 
 ## Status
 
-- **Video**: done. Planes, priorities, sprites (padded to the DS's sizes),
-  palettes, line scroll, the window (written into plane A) and blanking all
-  work. Column vscroll, which only the first boss uses, takes the column
-  under the middle of the view.
-- **Speed**: in desmume's DS mode (67 MHz) a frame takes ~15–20 ms of game
-  plus ~2.5 ms of video, which comes to ~45–50 fps. The DSi's ARM9 runs at
-  twice that clock (`setCpuClock(true)`), which should be full speed, but
-  that still needs confirming on hardware.
+- **Video**: done, both views. Planes, priorities, sprites, palettes, line
+  scroll, the window (written into plane A) and blanking all work. Column
+  vscroll, which only the first boss uses, takes the column under the
+  middle of the view.
+- **Speed**: full speed on a DSi in the 1:1 view. In desmume's DS mode
+  (67 MHz) a frame takes ~15–20 ms of game plus ~2.5 ms (1:1) or ~4.5 ms
+  (scaled) of video; the DSi runs at twice that clock.
 - **Rewind**: 48 snapshots (~6.5 s) on a DSi, 4 on a DS. Snapshots are
   ~140 KB each, uncompressed.
 - **Sound**: off. The game still drives its sound driver, so timing is the
