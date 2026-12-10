@@ -12,7 +12,7 @@
  *   |   (R: the whole stage)                |   view as a frame
  *   |                                       |
  *   +---------------------------------------+
- *    STAGE 1           60fps g 8.1 v1.2 b0.8      (L held: rewind)
+ *   STG1  60/60 g 8 v 1.2 s2.1 b0.8               (L held: rewind)
  *
  * The map (game_level_map) is a cell per 8x8 tile in the tile's main colour.
  * Set pieces and the screens that aren't stages have no map.
@@ -326,16 +326,21 @@ static void draw_status(const game_info_t *gi)
         printf("\x1b[23;0H" T_RED " << REWIND  " T_GREY "%2d/%-2d              ", rewind_count(), rewind_capacity());
         return;
     }
-    if (gi->playing) printf("\x1b[23;0H" T_GOLD " STAGE %-2d ", gi->stage);
-    else printf("\x1b[23;0H          ");
+    if (gi->playing) printf("\x1b[23;0H" T_GOLD "STG%-2d ", gi->stage);
+    else printf("\x1b[23;0H      ");
     /* time per frame in ms (game, top screen, bottom screen) */
     int g = PROF_MS10(prof_avg[PROF_GAME]), v = PROF_MS10(prof_avg[PROF_VIDEO]), b = PROF_MS10(prof_avg[PROF_BOTTOM]);
+    int sn = PROF_MS10(prof_avg[PROF_SOUND]);
+    if (sn > 9999) sn = 9999;
     if (g > 999) g = 999;
     if (v > 999) v = 999;
     if (b > 99) b = 99;
     /* frames a second, the game's/shown (fewer shown: frames skipped), and
      * times (30 characters: a 32nd on the last row would scroll the console) */
-    printf(T_GREY "%2d/%-2d " T_DIM "g%2d v%2d.%d b%d.%d", gfps, fps, g / 10, v / 10, v % 10, b / 10, b % 10);
+    printf(T_GREY "%2d/%-2d " T_DIM "g%2d v%2d.%d ", gfps, fps, g / 10, v / 10, v % 10);
+    if (sn < 100) printf("s%d.%d", sn / 10, sn % 10);
+    else printf("s%3d", sn / 10);                   /* (whole ms from 10) */
+    printf(" b%d.%d", b / 10, b % 10);
 }
 
 void bottom_message(const char *s)

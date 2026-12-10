@@ -67,8 +67,8 @@ CFLAGS      := $(OPT) -Wall -Wno-unused-function -ffunction-sections -fdata-sect
 # GAME_ARCH: ARM or Thumb code for the game (ARM is faster from the cache)
 GAME_ARCH   ?= -marm
 CFLAGS_GAME := $(CFLAGS) -w $(GAME_ARCH)
-LDFLAGS     := $(ARCH) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(MAP) -Wl,--gc-sections \
-               -Wl,--start-group -lnds9 -lc -Wl,--end-group -specs=$(SPECS)
+LDFLAGS     := $(ARCH) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(MAP) -Wl,--gc-sections -Wl,--defsym=__dtcm_data_size=8192 \
+               -Wl,--start-group -lnds9 -lc -lm -Wl,--end-group -specs=$(SPECS)
 
 V := $(if $(filter 1,$(VERBOSE)),,@)
 

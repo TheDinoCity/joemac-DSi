@@ -12,7 +12,7 @@ extern int frames_shown;                 /* frames committed to the screen */
 /* main.c: time per frame, averaged over the last second, in ticks of a
  * free-running 16-bit timer (33.5 MHz / 64 = 524 kHz: it wraps every 125 ms,
  * so a time is taken with prof_since) */
-enum { PROF_VIDEO, PROF_WAIT, PROF_BOTTOM, PROF_GAME, PROF_IRQ, PROF_N };
+enum { PROF_VIDEO, PROF_WAIT, PROF_BOTTOM, PROF_GAME, PROF_IRQ, PROF_SOUND, PROF_N };
 extern uint32_t prof_avg[PROF_N];
 void prof_add(int which, uint32_t ticks);
 static inline uint32_t prof_now(void) { return TIMER2_DATA; }
@@ -29,6 +29,10 @@ int  video_view_w(void);                 /* its size in game screen pixels */
 int  video_view_h(void);
 const uint16_t *video_game_palette(void); /* the game's 64 colours (BGR555) */
 extern volatile int vblank_count;
+
+/* sound.c */
+void sound_init(void);
+void sound_frame(void);                  /* (from the frame hook) the frame's sound */
 
 /* input.c */
 void input_update(void);                 /* (the frame hook) reads the keys, sets the pads */

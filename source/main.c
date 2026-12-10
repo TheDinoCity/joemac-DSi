@@ -64,11 +64,14 @@ static void on_frame(void)
 {
     uint32_t t0 = prof_now();
     input_update();
+    sound_frame();
+    uint32_t ts = prof_now();
     bottom_update();
     uint32_t t1 = prof_now();
-    uint32_t bottom = (uint16_t)(t1 - t0), all = (uint16_t)(t1 - t_last);
+    uint32_t bottom = (uint16_t)(t1 - ts), all = (uint16_t)(t1 - t_last);
+    prof_add(PROF_SOUND, (uint16_t)(ts - t0));
     prof_add(PROF_BOTTOM, bottom);
-    t_hooks += bottom;
+    t_hooks += (uint16_t)(t1 - t0);
     prof_add(PROF_GAME, all > t_hooks ? all - t_hooks : 0);   /* the rest: the game itself */
     t_hooks = 0;
     t_last = t1;
@@ -107,10 +110,10 @@ int main(void)
     if (!game_load_rom(path)) fatal("Couldn't read %s", path);
 
     setenv("Z80_SOLO", "1", 1);            /* the sound driver's C alone (no rolling back) */
-    game_audio_enable(0);
     game_software_render(0);               /* (the DS draws it: video.c) */
     rewind_init();
     video_init();
+    sound_init();
     consoleClear();
 
     TIMER2_DATA = 0;
