@@ -13,7 +13,7 @@
  *   |                                       |
  *   +---------------------------------------+
  *   DSi mode: 134 MHz, 16 MB                     (the console's mode)
- *   STG1  60/60 g 8 v 1.2 s2.1 b0.8               (L held: rewind)
+ *   STG1  60/60 g 8 v 1.2 s5.1 b0.8               (L held: rewind)
  *
  * The map (game_level_map) is a cell per 8x8 tile in the tile's main colour.
  * Set pieces and the screens that aren't stages have no map.
@@ -316,9 +316,15 @@ static void draw_status(const game_info_t *gi)
 {
     static int last_vb, last_shown;
     static long last_frames;
-    static int fps, gfps;
+    static int fps, gfps, arm7, halved;
+    static uint32_t last_busy, last_half;
     if (vblank_count - last_vb >= 60) {
         int vb = vblank_count - last_vb;
+        uint32_t busy = sound_arm7_busy();
+        arm7 = (int)((busy - last_busy) / 3351u / (uint32_t)vb);   /* (bus clocks to 0.1 ms, a 60th) */
+        last_busy = busy;
+        halved = sound_arm7_half() != last_half;              /* (the ARM7 fell behind: half rate) */
+        last_half = sound_arm7_half();
         fps = (frames_shown - last_shown) * 60 / vb;
         gfps = (int)(game_frames() - last_frames) * 60 / vb;
         last_vb = vblank_count; last_shown = frames_shown; last_frames = game_frames();
@@ -331,7 +337,7 @@ static void draw_status(const game_info_t *gi)
     else printf("\x1b[23;0H      ");
     /* time per frame in ms (game, top screen, bottom screen) */
     int g = PROF_MS10(prof_avg[PROF_GAME]), v = PROF_MS10(prof_avg[PROF_VIDEO]), b = PROF_MS10(prof_avg[PROF_BOTTOM]);
-    int sn = PROF_MS10(prof_avg[PROF_SOUND]);
+    int sn = arm7;                      /* (the ARM7's synthesis: the ARM9's part is small) */
     if (sn > 9999) sn = 9999;
     if (g > 999) g = 999;
     if (v > 999) v = 999;
@@ -339,8 +345,9 @@ static void draw_status(const game_info_t *gi)
     /* frames a second, the game's/shown (fewer shown: frames skipped), and
      * times (30 characters: a 32nd on the last row would scroll the console) */
     printf(T_GREY "%2d/%-2d " T_DIM "g%2d v%2d.%d ", gfps, fps, g / 10, v / 10, v % 10);
-    if (sn < 100) printf("s%d.%d", sn / 10, sn % 10);
-    else printf("s%3d", sn / 10);                   /* (whole ms from 10) */
+    char sc = halved ? 'h' : 's';
+    if (sn < 100) printf("%c%d.%d", sc, sn / 10, sn % 10);
+    else printf("%c%3d", sc, sn / 10);               /* (whole ms from 10) */
     printf(" b%d.%d", b / 10, b % 10);
 }
 

@@ -5,7 +5,7 @@
 #
 # The game is the C of joemac-decomp (port/decomp, port/zdecomp) on its
 # runtime (port/runtime) and its front-end API (port/api); this repository
-# only has the DS side (source/). No ROM data is built in: the game reads
+# only has the DS side (source/: the ARM9; arm7/: the ARM7). No ROM data is built in: the game reads
 # your ROM from the SD card at run time (see README.md).
 
 BLOCKSDS            ?= /opt/blocksds/core
@@ -25,7 +25,9 @@ P           := $(DECOMP)/port
 # .nds. Never commit or share such a build.)
 NITROFSDIR  := $(wildcard nitrofs)
 
-ARM7ELF     := $(BLOCKSDS)/sys/default_arm7/arm7.elf
+# The ARM7's program is ours (arm7/): libnds's usual ARM7 work plus the
+# YM2612's synthesis
+ARM7ELF      = $(BUILDDIR)/arm7.elf
 
 BUILDDIR    := build
 ELF         := $(BUILDDIR)/$(NAME).elf
@@ -56,7 +58,7 @@ DEFINES     := -D__NDS__ -D__BLOCKSDS__ -DARM9 -DMD_LEAN
 ARCH        := -mthumb -mcpu=arm946e-s+nofp
 SPECS       := $(BLOCKSDS)/sys/crts/ds_arm9.specs
 LIBDIRS     := $(BLOCKSDS)/libs/libnds
-INCLUDES    := -I$(P)/runtime -I$(P)/api -I$(GEN) $(foreach d,$(LIBDIRS),-I$(d)/include)
+INCLUDES    := -Icommon -I$(P)/runtime -I$(P)/api -I$(GEN) $(foreach d,$(LIBDIRS),-I$(d)/include)
 OPT         ?= -O2
 ifneq ($(AUTOPLAY),)
 DEFINES     += -DAUTOPLAY $(if $(STAGE),-DAUTOPLAY_STAGE=$(STAGE)) $(if $(FOLLOW),-DAUTOPLAY_FOLLOW)
@@ -67,8 +69,18 @@ CFLAGS      := $(OPT) -Wall -Wno-unused-function -ffunction-sections -fdata-sect
 # GAME_ARCH: ARM or Thumb code for the game (ARM is faster from the cache)
 GAME_ARCH   ?= -marm
 CFLAGS_GAME := $(CFLAGS) -w $(GAME_ARCH)
-LDFLAGS     := $(ARCH) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(MAP) -Wl,--gc-sections -Wl,--defsym=__dtcm_data_size=8192 \
+LDFLAGS     := $(ARCH) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(MAP) -Wl,--gc-sections \
                -Wl,--start-group -lnds9 -lc -lm -Wl,--end-group -specs=$(SPECS)
+
+# ---- the ARM7 (ARM code: all of it runs from the ARM7's 32-bit WRAM) ----
+SRC_ARM7    := $(wildcard arm7/*.c)
+OBJ_ARM7    := $(patsubst arm7/%.c,$(BUILDDIR)/arm7/%.o,$(SRC_ARM7))
+SPECS7      := $(BLOCKSDS)/sys/crts/ds_arm7.specs
+ARCH7       := -marm -mcpu=arm7tdmi
+CFLAGS7     := -O2 -Wall -ffunction-sections -fdata-sections $(ARCH7) -D__NDS__ -D__BLOCKSDS__ -DARM7 \
+               -Icommon $(foreach d,$(LIBDIRS),-I$(d)/include) -specs=$(SPECS7)
+LDFLAGS7    := $(ARCH7) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(BUILDDIR)/arm7.map -Wl,--gc-sections \
+               -Wl,--start-group -lnds7 -lc -Wl,--end-group -specs=$(SPECS7)
 
 V := $(if $(filter 1,$(VERBOSE)),,@)
 
@@ -80,10 +92,19 @@ ifneq ($(NITROFSDIR),)
 NDSTOOL_ARGS := -d $(NITROFSDIR)
 endif
 
-$(ROM): $(ELF)
+$(ROM): $(ELF) $(ARM7ELF)
 	@echo "  NDSTOOL $@"
 	$(V)$(BLOCKSDS)/tools/ndstool/ndstool -c $@ -7 $(ARM7ELF) -9 $(ELF) \
 		-b $(GAME_ICON) "$(GAME_TITLE);$(GAME_SUBTITLE);$(GAME_AUTHOR)" $(NDSTOOL_ARGS)
+
+$(ARM7ELF): $(OBJ_ARM7)
+	@echo "  LD      $@"
+	$(V)$(LD) -o $@ $(OBJ_ARM7) $(LDFLAGS7)
+
+$(BUILDDIR)/arm7/%.o: arm7/%.c
+	@echo "  CC      $<"
+	@mkdir -p $(@D)
+	$(V)$(CC) $(CFLAGS7) -MMD -MP -c -o $@ $<
 
 $(ELF): $(OBJS)
 	@echo "  LD      $@"
@@ -115,4 +136,4 @@ $(BUILDDIR)/gen/%.o: $(GEN)/%.c
 clean:
 	rm -rf $(BUILDDIR) $(ROM)
 
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(OBJ_ARM7:.o=.d)

@@ -1,5 +1,5 @@
 /*
- * The YM2612 (FM), small enough for the ARM9: six channels of four
+ * The YM2612 (FM), small enough for the ARM7: six channels of four
  * operators, made after the chip's documented workings -
  *
  *   phase: 20 bits, (fnum << block) >> 1 plus detune, times the multiple
@@ -17,17 +17,19 @@
  * DS's sound hardware) and keeps its phases and envelopes in step with the
  * chip's own rate.
  */
-#include <math.h>
 #include <string.h>
+#include <nds.h>
 #include "ym.h"
+#include "ym_tables.h"
 
-#define CHIP_RATE 53267.0              /* 7670453 / 144 */
-#define FAST ITCM_CODE ARM_CODE
+#define CHIP_RATE 53267u               /* 7670453 / 144 (to the Hz) */
+#define FAST ITCM_CODE ARM_CODE         /* (ITCM on an ARM9; on the ARM7 all its code is in its WRAM) */
 
 /* ---- tables ---- */
 DTCM_BSS static uint16_t sintab[1024];          /* -log2|sin| of the wave, 8.8, <<1 | negative */
 DTCM_BSS static uint16_t exptab[256];           /* 2^-(i/256): 11 bits, <<2 */
 static uint32_t step_q;                /* chip samples per output sample, 16.16 */
+static uint32_t step_q1;               /* (at the full rate: ym_set_div) */
 
 static const uint8_t dt_tab[4][32] = {
     { 0 },
@@ -49,7 +51,8 @@ static uint8_t eg_select[64], eg_shift[64];
 /* LFO: chip samples per step (128 steps a cycle), AM depth shifts, PM depth (cents) */
 static const uint8_t lfo_period[8] = { 108, 77, 71, 67, 62, 44, 8, 5 };
 static const uint8_t ams_shift[4] = { 8, 3, 1, 0 };
-static const float pms_cents[8] = { 0, 3.4f, 6.7f, 10, 14, 20, 40, 80 };
+/* the vibrato's depth per PMS: (2^(cents/1200) - 1) / 32 in 1/2^20s (cents 0 3.4 6.7 10 14 20 40 80) */
+static const uint16_t pm_depth[8] = { 0, 64, 127, 189, 265, 379, 758, 1515 };
 
 /* ---- state ---- */
 enum { EG_ATTACK, EG_DECAY, EG_SUSTAIN, EG_RELEASE, EG_OFF };
@@ -87,14 +90,13 @@ static uint16_t eg_cnt;
 /* the register slot (0x30 + 4n) is S1, S3, S2, S4 */
 static const uint8_t slot_op[4] = { 0, 2, 1, 3 };
 
-void ym_init(double rate)
+void ym_init(uint32_t num, uint32_t den)
 {
     for (int i = 0; i < 256; i++) {
-        double s = sin((i + 0.5) / 256.0 * M_PI / 2);
-        int v = (int)lrint(-log2(s) * 256.0);
+        int v = logsin_q[i];
         for (int q = 0; q < 4; q++)            /* the quarters: up, down, and negative */
             sintab[q * 256 + ((q & 1) ? 255 - i : i)] = (uint16_t)(v << 1 | (q >> 1));
-        exptab[i] = (uint16_t)(lrint(2048.0 * pow(2.0, -i / 256.0)) << 2);
+        exptab[i] = (uint16_t)(exp_q[i] << 2);
     }
     for (int r = 0; r < 64; r++) {
         int g = r >> 2, k = r & 3;
@@ -105,7 +107,9 @@ void ym_init(double rate)
         else eg_select[r] = 16;
         eg_shift[r] = (uint8_t)(g < 12 ? 11 - g : 0);
     }
-    step_q = (uint32_t)lrint(CHIP_RATE / rate * 65536.0);
+    /* chip samples an output sample, 16.16: CHIP_RATE / (num / den), rounded */
+    uint64_t q = (uint64_t)CHIP_RATE * den * 65536u;
+    step_q = step_q1 = (uint32_t)((q + num / 2) / num);
     ym_reset();
 }
 
@@ -135,8 +139,8 @@ static int pm_offset(const ch_t *c, uint16_t fnum)   /* the LFO's vibrato, in fn
     if (!lfo_on || !c->pms) return 0;
     int p = lfo_cnt;                               /* a triangle over the 128 steps, -32..32 */
     int tri = p < 32 ? p : p < 96 ? 64 - p : p - 128;
-    float ratio = pms_cents[c->pms] * 0.000578f;   /* (2^(cents/1200) - 1, near enough) */
-    return (int)(fnum * ratio * tri / 32.0f);
+    int v = (int)fnum * tri * pm_depth[c->pms];   /* (no floats: the ARM7 has none) */
+    return v < 0 ? -(-v >> 20) : v >> 20;
 }
 
 static void set_rate(op_t *o);
@@ -480,23 +484,31 @@ FAST static void render(int16_t *left, int16_t *right, int n, const uint8_t *dac
     }
 }
 
+/* the output at 1/div of the rate ym_init set (1 or 2: when the CPU can't keep up) */
+void ym_set_div(int div)
+{
+    step_q = step_q1 * (uint32_t)div;
+    for (int n = 0; n < 6; n++) ch_freqs(n);
+}
+
 void ym_render(int16_t *left, int16_t *right, int n)
 {
     render(left, right, n, NULL);
 }
 
 /*
- * A frame's samples with its writes. The writes take effect at the start of
+ * A frame's samples with its writes (their positions times scale, 16.16:
+ * a frame stretched or squeezed a little). The writes take effect at the start of
  * the BLOCK they fall in (up to 0.6 ms early: the envelopes and the mixing
  * are a block at a time), except the DAC's, which keep their samples.
  */
-void ym_run(const ym_write_t *w, int nw, int16_t *left, int16_t *right, int samples)
+void ym_run(const ym_write_t *w, int nw, int16_t *left, int16_t *right, int samples, uint32_t scale)
 {
     static uint8_t dacs[YM_MAX_SAMPLES];
     if (samples > YM_MAX_SAMPLES) samples = YM_MAX_SAMPLES;
     int done = 0, dpos = 0;
     for (int i = 0; i <= nw; i++) {
-        int at = i < nw ? w[i].at : samples;
+        int at = i < nw ? (int)((w[i].at * scale) >> 16) : samples;
         if (at > samples) at = samples;
         int dac_write = i < nw && w[i].port == 1 && addr[0] == 0x2A;
         /* the DAC's value up to here */

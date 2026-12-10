@@ -69,7 +69,7 @@ static void on_frame(void)
     bottom_update();
     uint32_t t1 = prof_now();
     uint32_t bottom = (uint16_t)(t1 - ts), all = (uint16_t)(t1 - t_last);
-    prof_add(PROF_SOUND, (uint16_t)(ts - t0));
+    prof_add(PROF_SOUND, (uint16_t)(ts - t0));   /* (the ARM9's part: small, not shown) */
     prof_add(PROF_BOTTOM, bottom);
     t_hooks += (uint16_t)(t1 - t0);
     prof_add(PROF_GAME, all > t_hooks ? all - t_hooks : 0);   /* the rest: the game itself */

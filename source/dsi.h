@@ -33,6 +33,8 @@ extern volatile int vblank_count;
 /* sound.c */
 void sound_init(void);
 void sound_frame(void);                  /* (from the frame hook) the frame's sound */
+uint32_t sound_arm7_busy(void);          /* the ARM7's synthesis so far, bus clocks (wraps) */
+uint32_t sound_arm7_half(void);          /* packets it made at half rate (behind) so far */
 
 /* input.c */
 void input_update(void);                 /* (the frame hook) reads the keys, sets the pads */

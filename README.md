@@ -67,8 +67,9 @@ stage's map with the players (white, cyan), enemies (red) and items
 line with the mode the console runs it in (DSi mode, 134 MHz, is the fast
 one; a launcher can start it in DS mode instead), and a status line: the stage, frames a second (the game's / shown: fewer shown
 means frames skipped) and the time a frame takes in ms (`g` the game, `v`
-building the top screen, `s` the sound, `b` the bottom screen; from 10 ms
-whole ms).
+building the top screen, `b` the bottom screen; from 10 ms whole ms), and
+`s` the ARM7's time synthesising the FM per 60th of a second (`h` instead
+of `s`: it fell behind and went to half rate for a while).
 
 ## How it works
 
@@ -76,15 +77,16 @@ joemac-decomp provides the game: `port/decomp` (the 68000 code as C),
 `port/zdecomp` (the Z80 sound driver as C), the runtime they run on
 (`port/runtime`: 64 KB of work RAM, the VDP's VRAM and registers, the Z80
 bus) and a small API for front ends (`port/api/game.h`). This repository is
-the DS side, in `source/`:
+the DS side: the ARM9's in `source/`, the ARM7's in `arm7/`, what both use in `common/`:
 
 | File | |
 |---|---|
 | `main.c` | Start-up: finds and loads the ROM, then hands over to the game (`game_run`), which calls back three hooks |
 | `video.c` | The top screen, drawn by the DS's 2D hardware from each frame (`vdp_frame_t`): no pixel drawing. 1:1: four text backgrounds (plane A/B x high/low priority) and sprites. Scaled: the planes' low cells on the two affine backgrounds (8-bit tiles, extended palettes), shrunk by the hardware; their high cells (under 10%) and the sprites shrunk in software onto the same grid (columns 4 mod 5 and lines 6 mod 7 left out, so a big sprite's pieces still meet), kept in a small cache, and shown as plain sprites. A per-plane tile cache maps the Genesis's 2048 tile numbers onto the DS's 1024, and only cells whose name table entries the game rewrote are rebuilt. Line scroll by HBlank DMA. Built in RAM, copied at VBlank; a frame that falls behind is skipped (the game keeps its speed) |
 | `bottom.c` | The bottom screen: the players' cards, the stage map (`game_level_map`) as an 8-bit bitmap with sprites for the dots and the view's frame, and the status line |
-| `sound.c` | The sound: each frame, the sound chips' writes from the runtime (`game_audio_take`, timestamped in Z80 cycles). The YM2612 goes to `ym.c` and out as a stereo stream (two DS channels looping a 4096-sample ring at 26.6 kHz, kept ~2 frames ahead by a timer counting the samples played). The PSG plays on the DS's own PSG channels (three squares; noise; periodic noise as a 12.5% square) |
-| `ym.c` | The YM2612 synthesised on the ARM9 (from ITCM, tables in DTCM): six channels of four operators, the eight algorithms, feedback, the envelopes on the chip's rate tables, the LFO, channel 3's special mode, and the DAC. In blocks of 16 samples (0.6 ms): writes take effect at the start of their block, except the DAC's, which keep their samples. No SSG-EG |
+| `sound.c` | The sound: each frame, the sound chips' writes from the runtime (`game_audio_take`, timestamped in Z80 cycles). The YM2612's go to the ARM7 as a packet per frame, each write with its sample (`common/sound_ipc.h`: a queue in main RAM). The PSG plays on the DS's own PSG channels (three squares; noise; periodic noise as a 12.5% square). Silent while rewinding |
+| `arm7/main.c` | The ARM7's program: libnds's usual ARM7 work, plus the FM. It plays a stereo stream (two DS channels looping a 4096-sample ring at 26.6 kHz) and renders packets to stay ~45 ms ahead of the playing (a timer counts the samples played), stretching them by up to 3%. If the game runs slow it carries on without packets (notes hold); if the ARM7 itself falls behind, it renders at half rate for a while |
+| `arm7/ym.c` | The YM2612: six channels of four operators, the eight algorithms, feedback, the envelopes on the chip's rate tables, the LFO, channel 3's special mode, and the DAC. In blocks of 16 samples (0.6 ms): writes take effect at the start of their block, except the DAC's, which keep their samples. No SSG-EG, no floating point (the ARM7 has none). Also builds on a PC, for comparing against Nuked-OPN2 |
 | `rewind.c` | Snapshots of the whole machine (`game_state_save`) every 8 frames into a ring. Holding L restores them in reverse |
 | `input.c` | The buttons, and `AUTOPLAY` (below) |
 | `stubs.c` | What the runtime has that the DS build leaves out: no 68000 interpreter (every routine is C), no checker tables |
@@ -120,8 +122,10 @@ playing.
 - **Sound**: YM2612 (FM and DAC) and PSG. Against Nuked-OPN2 on the same
   writes (a PC harness, the first 50 s of play): the same notes and
   envelopes (envelope correlation 0.985), quieter by ~0.64 (only the mix
-  level). The FM takes ~9–10 ms a frame in desmume's DS mode, so roughly
-  4–5 ms on a DSi; it's quiet while rewinding.
+  level). The FM runs on the ARM7, so it costs the game nothing. In
+  desmume the ARM7 manages full rate in stage 1 (5–16 ms of each 16.7 ms)
+  but drops to half rate for the busier title music; desmume's ARM7 seems
+  ~2× slower than the real one, so a DS should do better.
 
 ## Licensing
 
