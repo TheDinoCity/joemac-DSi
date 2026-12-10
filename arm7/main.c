@@ -33,8 +33,31 @@ static void power_button_callback(void)
     exit_loop = true;
 }
 
+/*
+ * Where the ARM7 has got to, for the ARM9's boot screen: in the 4 bits of
+ * REG_IPC_SYNC it can set for the ARM9 (bits 0-2 the stage, bit 3 flipped
+ * each VBlank). 1 main, 2 FIFO up, 3 all set up, 4/5 the main loop going
+ * round, 6 the FIFO thread ran (a ping), 7 main returned.
+ */
+static volatile int stage, vbit;
+
+static void show(void)
+{
+    REG_IPC_SYNC = (uint16_t)((REG_IPC_SYNC & ~0x0F00) | ((stage | vbit) << 8));
+}
+
+static void set_stage(int s)
+{
+    int old = enterCriticalSection();
+    stage = s;
+    show();
+    leaveCriticalSection(old);
+}
+
 static void vblank_handler(void)
 {
+    vbit ^= 8;
+    show();
     inputGetAndSend();
 }
 
@@ -47,7 +70,10 @@ static void address_handler(void *address, void *userdata)
 static void value_handler(u32 value, void *userdata)
 {
     (void)userdata;
-    if (value == SND_PING) fifoSendValue32(FIFO_SOUND_IPC, SND_PONG);
+    if (value == SND_PING) {
+        set_stage(6);
+        fifoSendValue32(FIFO_SOUND_IPC, SND_PONG);
+    }
 }
 
 /* bus clocks, from the sample counter (wraps at WRAP) */
@@ -204,6 +230,7 @@ static void service(void)
 
 int main(void)
 {
+    set_stage(1);
     enableSound();
     readUserSettings();
     ledBlink(0);
@@ -211,6 +238,7 @@ int main(void)
 
     irqInit();
     fifoInit();
+    set_stage(2);
     installSoundFIFO();                 /* (the ARM9 plays the PSG on the DS's PSG channels) */
     installSystemFIFO();                /* sleep mode, storage, firmware */
     setPowerButtonCB(power_button_callback);
@@ -221,13 +249,16 @@ int main(void)
     fifoSetAddressHandler(FIFO_SOUND_IPC, address_handler, 0);
     fifoSetValue32Handler(FIFO_SOUND_IPC, value_handler, 0);
     fifoSendValue32(FIFO_SOUND_IPC, SND_ARM7_HELLO);   /* (up: the ARM9 shows it) */
+    set_stage(3);
 
     while (!exit_loop) {
         const uint16_t key_mask = KEY_SELECT | KEY_START | KEY_L | KEY_R;
         if ((~REG_KEYINPUT & key_mask) == key_mask) exit_loop = true;
         if (sh && !started) start_stream();
         if (started) service();
+        if (stage == 3 || stage == 4 || stage == 5) set_stage(stage == 4 ? 5 : 4);
         cothread_yield_irq(IRQ_VBLANK);
     }
+    set_stage(7);
     return 0;
 }

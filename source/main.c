@@ -112,6 +112,12 @@ int main(void)
         }
     }
     printf("ARM7: %s\n", !up ? "not up!" : answers ? "up, answering" : "up, NOT answering!");
+    /* (and where it got to: see arm7/main.c) */
+    unsigned seen = 0;
+    for (int i = 0; i < 60; i++) { seen |= 1u << (REG_IPC_SYNC & 15); swiWaitForVBlank(); }
+    printf("ARM7 states:");
+    for (int v = 0; v < 16; v++) if (seen >> v & 1) printf(" %X", v);
+    printf("\n%s\n", _LIBNDS_STRING);
     /* the card's driver (DLDI) on the ARM9: it's only read here, at the
      * start, and this keeps the ARM7 out of it */
     dldiSetMode(DLDI_MODE_ARM9);
