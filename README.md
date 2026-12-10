@@ -47,7 +47,9 @@ Copy `joemac.nds` anywhere on the SD card, and your ROM to
 DSi's SD card (`sd:`) or a flashcart's (`fat:`).
 
 While it starts, the bottom screen says whether the ARM7 (which plays the
-FM) is up and answering, then reads the ROM. A flashcart's SD card is read
+FM) is up and answering, and how far it got, then reads the ROM. If our ARM7
+gives trouble, `make clean && make ARM7=default` builds with BlocksDS's own
+ARM7 instead: no FM, but the rest (the PSG too) is the same. A flashcart's SD card is read
 by its driver on the ARM9, even if the driver could run on the ARM7.
 
 | DSi | Game |

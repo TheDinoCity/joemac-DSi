@@ -27,7 +27,13 @@ NITROFSDIR  := $(wildcard nitrofs)
 
 # The ARM7's program is ours (arm7/): libnds's usual ARM7 work plus the
 # YM2612's synthesis
-ARM7ELF      = $(BUILDDIR)/arm7.elf
+ARM7_OURS    = $(BUILDDIR)/arm7.elf
+ARM7ELF      = $(ARM7_OURS)
+# make ARM7=default: BlocksDS's own ARM7 instead (no FM sound; the PSG
+# still plays)
+ifeq ($(ARM7),default)
+ARM7ELF      = $(BLOCKSDS)/sys/default_arm7/arm7.elf
+endif
 
 BUILDDIR    := build
 ELF         := $(BUILDDIR)/$(NAME).elf
@@ -99,7 +105,7 @@ $(ROM): $(ELF) $(ARM7ELF)
 	$(V)$(BLOCKSDS)/tools/ndstool/ndstool -c $@ -7 $(ARM7ELF) -9 $(ELF) \
 		-b $(GAME_ICON) "$(GAME_TITLE);$(GAME_SUBTITLE);$(GAME_AUTHOR)" $(NDSTOOL_ARGS)
 
-$(ARM7ELF): $(OBJ_ARM7)
+$(ARM7_OURS): $(OBJ_ARM7)
 	@echo "  LD      $@"
 	$(V)$(LD) -o $@ $(OBJ_ARM7) $(LDFLAGS7)
 
