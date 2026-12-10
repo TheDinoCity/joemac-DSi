@@ -44,6 +44,12 @@ static void address_handler(void *address, void *userdata)
     sh = address;
 }
 
+static void value_handler(u32 value, void *userdata)
+{
+    (void)userdata;
+    if (value == SND_PING) fifoSendValue32(FIFO_SOUND_IPC, SND_PONG);
+}
+
 /* bus clocks, from the sample counter (wraps at WRAP) */
 static int32_t clock_now(void)
 {
@@ -54,6 +60,7 @@ static int32_t clock_now(void)
 
 static void start_stream(void)
 {
+    ym_init(SND_CLOCK, SND_TIMER_TICKS);
     int old = enterCriticalSection();
     for (int c = 0; c < 2; c++) {
         SCHANNEL_CR(c) = 0;
@@ -132,6 +139,15 @@ static void synth(const snd_packet_t *p, int n, int from)
     if (!half && n) { last_l = buf_l[n - 1]; last_r = buf_r[n - 1]; }
 }
 
+/* the time since *t, added to busy (as it goes: a service can run long) */
+static void count_busy(int32_t *t)
+{
+    int32_t now = clock_now(), d = now - *t;
+    if (d < 0) d += WRAP;
+    sh->busy += (uint32_t)d;
+    *t = now;
+}
+
 /* render up to AHEAD of the playing */
 static void service(void)
 {
@@ -180,11 +196,10 @@ static void service(void)
         } else {
             break;
         }
+        count_busy(&t0);
         fill = fill_now();
     }
-    int32_t d = clock_now() - t0;
-    if (d < 0) d += WRAP;
-    sh->busy += (uint32_t)d;
+    count_busy(&t0);
 }
 
 int main(void)
@@ -204,8 +219,8 @@ int main(void)
     irqEnable(IRQ_VBLANK);
 
     fifoSetAddressHandler(FIFO_SOUND_IPC, address_handler, 0);
+    fifoSetValue32Handler(FIFO_SOUND_IPC, value_handler, 0);
     fifoSendValue32(FIFO_SOUND_IPC, SND_ARM7_HELLO);   /* (up: the ARM9 shows it) */
-    ym_init(SND_CLOCK, SND_TIMER_TICKS);
 
     while (!exit_loop) {
         const uint16_t key_mask = KEY_SELECT | KEY_START | KEY_L | KEY_R;

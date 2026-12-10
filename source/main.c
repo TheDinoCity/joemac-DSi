@@ -12,6 +12,7 @@
  * DS as they are; see README.md).
  */
 #include <fat.h>
+#include <nds/arm9/dldi.h>
 #include <filesystem.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -96,13 +97,24 @@ int main(void)
     bottom_ready = 1;
     printf("Joe & Mac (DSi port)\n\n");
 
-    /* the ARM7 (ours: arm7/) says it's up; the SD card may need it */
-    int arm7 = 0;
-    for (int i = 0; i < 60 && !arm7; i++) {
-        if (fifoCheckValue32(FIFO_SOUND_IPC)) arm7 = fifoGetValue32(FIFO_SOUND_IPC) == SND_ARM7_HELLO;
+    /* the ARM7 (ours: arm7/): up, and its FIFO thread answering (what
+     * starts the sound) - shown, to tell what's wrong if not */
+    int up = 0, answers = 0;
+    for (int i = 0; i < 60 && !up; i++) {
+        if (fifoCheckValue32(FIFO_SOUND_IPC)) up = fifoGetValue32(FIFO_SOUND_IPC) == SND_ARM7_HELLO;
         else swiWaitForVBlank();
     }
-    printf(arm7 ? "ARM7 up\n" : "ARM7 not answering!\n");
+    if (up) {
+        fifoSendValue32(FIFO_SOUND_IPC, SND_PING);
+        for (int i = 0; i < 60 && !answers; i++) {
+            if (fifoCheckValue32(FIFO_SOUND_IPC)) answers = fifoGetValue32(FIFO_SOUND_IPC) == SND_PONG;
+            else swiWaitForVBlank();
+        }
+    }
+    printf("ARM7: %s\n", !up ? "not up!" : answers ? "up, answering" : "up, NOT answering!");
+    /* the card's driver (DLDI) on the ARM9: it's only read here, at the
+     * start, and this keeps the ARM7 out of it */
+    dldiSetMode(DLDI_MODE_ARM9);
     printf("Reading the SD card...\n");
 
     int fat = fatInitDefault();

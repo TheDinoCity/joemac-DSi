@@ -27,6 +27,8 @@
 
 #define FIFO_SOUND_IPC FIFO_USER_01
 #define SND_ARM7_HELLO 0x4A4D3707        /* (the ARM7, once up, on FIFO_SOUND_IPC) */
+#define SND_PING 0x4A4D5049              /* (the ARM9 asks; the ARM7's FIFO thread answers SND_PONG) */
+#define SND_PONG 0x4A4D504F
 
 #define SND_TIMER_TICKS 1260              /* bus clocks a sample (the sound channels' 630, at half the clock) */
 #define SND_CLOCK 33513982                /* the bus clock */
