@@ -203,8 +203,9 @@ int main(void)
     irqSet(IRQ_VBLANK, vblank_handler);
     irqEnable(IRQ_VBLANK);
 
-    ym_init(SND_CLOCK, SND_TIMER_TICKS);
     fifoSetAddressHandler(FIFO_SOUND_IPC, address_handler, 0);
+    fifoSendValue32(FIFO_SOUND_IPC, SND_ARM7_HELLO);   /* (up: the ARM9 shows it) */
+    ym_init(SND_CLOCK, SND_TIMER_TICKS);
 
     while (!exit_loop) {
         const uint16_t key_mask = KEY_SELECT | KEY_START | KEY_L | KEY_R;

@@ -72,14 +72,16 @@ CFLAGS_GAME := $(CFLAGS) -w $(GAME_ARCH)
 LDFLAGS     := $(ARCH) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(MAP) -Wl,--gc-sections \
                -Wl,--start-group -lnds9 -lc -lm -Wl,--end-group -specs=$(SPECS)
 
-# ---- the ARM7 (ARM code: all of it runs from the ARM7's 32-bit WRAM) ----
+# ---- the ARM7: built as BlocksDS's own ARM7 template builds it (Thumb;
+# files named *.arm.c as ARM code with long calls; no section garbage
+# collection) ----
 SRC_ARM7    := $(wildcard arm7/*.c)
 OBJ_ARM7    := $(patsubst arm7/%.c,$(BUILDDIR)/arm7/%.o,$(SRC_ARM7))
 SPECS7      := $(BLOCKSDS)/sys/crts/ds_arm7.specs
-ARCH7       := -marm -mcpu=arm7tdmi
+ARCH7       := -mthumb -mcpu=arm7tdmi
 CFLAGS7     := -O2 -Wall -ffunction-sections -fdata-sections $(ARCH7) -D__NDS__ -D__BLOCKSDS__ -DARM7 \
                -Icommon $(foreach d,$(LIBDIRS),-I$(d)/include) -specs=$(SPECS7)
-LDFLAGS7    := $(ARCH7) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(BUILDDIR)/arm7.map -Wl,--gc-sections \
+LDFLAGS7    := $(ARCH7) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(BUILDDIR)/arm7.map \
                -Wl,--start-group -lnds7 -lc -Wl,--end-group -specs=$(SPECS7)
 
 V := $(if $(filter 1,$(VERBOSE)),,@)
@@ -105,6 +107,11 @@ $(BUILDDIR)/arm7/%.o: arm7/%.c
 	@echo "  CC      $<"
 	@mkdir -p $(@D)
 	$(V)$(CC) $(CFLAGS7) -MMD -MP -c -o $@ $<
+
+$(BUILDDIR)/arm7/%.arm.o: arm7/%.arm.c
+	@echo "  CC      $<"
+	@mkdir -p $(@D)
+	$(V)$(CC) $(CFLAGS7) -MMD -MP -marm -mlong-calls -c -o $@ $<
 
 $(ELF): $(OBJS)
 	@echo "  LD      $@"

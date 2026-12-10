@@ -1,4 +1,4 @@
-/* The YM2612 (FM) synthesis: arm7/ym.c (on the ARM7; and the PC harness) */
+/* The YM2612 (FM) synthesis: arm7/ym.arm.c (on the ARM7; and the PC harness) */
 #ifndef YM_H
 #define YM_H
 

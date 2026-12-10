@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "dsi.h"
+#include "sound_ipc.h"
 
 /* Where the ROM may be (your own copy; see README.md) */
 static const char *const rom_paths[] = {
@@ -94,6 +95,15 @@ int main(void)
     bottom_init();
     bottom_ready = 1;
     printf("Joe & Mac (DSi port)\n\n");
+
+    /* the ARM7 (ours: arm7/) says it's up; the SD card may need it */
+    int arm7 = 0;
+    for (int i = 0; i < 60 && !arm7; i++) {
+        if (fifoCheckValue32(FIFO_SOUND_IPC)) arm7 = fifoGetValue32(FIFO_SOUND_IPC) == SND_ARM7_HELLO;
+        else swiWaitForVBlank();
+    }
+    printf(arm7 ? "ARM7 up\n" : "ARM7 not answering!\n");
+    printf("Reading the SD card...\n");
 
     int fat = fatInitDefault();
     int nitro = nitroFSInit(NULL);

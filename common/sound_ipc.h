@@ -2,7 +2,7 @@
  * The sound, between the ARM9 and the ARM7.
  *
  * The ARM9 runs the game, and with it the sound driver; the ARM7 synthesises
- * the YM2612 (arm7/ym.c) and plays it. They share one snd_shared_t in main
+ * the YM2612 (arm7/ym.arm.c) and plays it. They share one snd_shared_t in main
  * RAM (the ARM9 allocates it and sends its address on FIFO_SOUND_IPC):
  *
  *   packets: a game frame each, the YM2612's writes with the sample each
@@ -26,6 +26,7 @@
 #include "ym.h"
 
 #define FIFO_SOUND_IPC FIFO_USER_01
+#define SND_ARM7_HELLO 0x4A4D3707        /* (the ARM7, once up, on FIFO_SOUND_IPC) */
 
 #define SND_TIMER_TICKS 1260              /* bus clocks a sample (the sound channels' 630, at half the clock) */
 #define SND_CLOCK 33513982                /* the bus clock */

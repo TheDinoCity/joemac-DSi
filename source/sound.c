@@ -6,7 +6,7 @@
  *
  *   YM2612 (FM, and the DAC's samples): the writes go to the ARM7, a packet
  *     a frame with the sample each falls at (common/sound_ipc.h). The ARM7
- *     synthesises them (arm7/ym.c) and plays the stream, so none of that
+ *     synthesises them (arm7/ym.arm.c) and plays the stream, so none of that
  *     takes the game's time.
  *   PSG (SN76489): the DS has the same kind of thing - square waves
  *     (channels 8-10) and noise (14; periodic noise as a 12.5% square on
