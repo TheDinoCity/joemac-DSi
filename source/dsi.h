@@ -47,6 +47,7 @@ int  rewind_capacity(void);
 
 /* bottom.c: the map and the HUD */
 void bottom_init(void);
+void bottom_show_mode(void);
 void bottom_update(void);                /* (from the frame hook) */
 void bottom_message(const char *s);
 

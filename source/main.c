@@ -115,6 +115,7 @@ int main(void)
     video_init();
     sound_init();
     consoleClear();
+    bottom_show_mode();
 
     TIMER2_DATA = 0;
     TIMER2_CR = TIMER_ENABLE | TIMER_DIV_64;

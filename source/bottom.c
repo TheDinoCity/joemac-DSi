@@ -12,6 +12,7 @@
  *   |   (R: the whole stage)                |   view as a frame
  *   |                                       |
  *   +---------------------------------------+
+ *   DSi mode: 134 MHz, 16 MB                     (the console's mode)
  *   STG1  60/60 g 8 v 1.2 s2.1 b0.8               (L held: rewind)
  *
  * The map (game_level_map) is a cell per 8x8 tile in the tile's main colour.
@@ -350,6 +351,16 @@ void bottom_message(const char *s)
 }
 
 /* ---- set up, and each frame ---- */
+/* the mode the console runs this in (row 22, under the map): the DSi's gives
+ * the ARM9 134 MHz (as its clock register reads back) and 16 MB */
+void bottom_show_mode(void)
+{
+    consoleSelect(&con);
+    if (!isDSiMode()) printf("\x1b[22;0H" T_GOLD "DS mode: 67 MHz, 4 MB (slower)");
+    else if (REG_SCFG_CLK & 1) printf("\x1b[22;0H" T_DIM "DSi mode: 134 MHz, 16 MB");
+    else printf("\x1b[22;0H" T_GOLD "DSi mode, 67 MHz (clock locked)");
+}
+
 void bottom_init(void)
 {
     videoSetModeSub(MODE_5_2D);

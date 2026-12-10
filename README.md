@@ -64,7 +64,8 @@ the 1:1 views show a 256x192 window of it, sharp but cut at the edges.
 The bottom screen has a card per player (score, lives, health bar), the
 stage's map with the players (white, cyan), enemies (red) and items
 (yellow) as dots and a green frame around what the top screen shows, and a
-status line: the stage, frames a second (the game's / shown: fewer shown
+line with the mode the console runs it in (DSi mode, 134 MHz, is the fast
+one; a launcher can start it in DS mode instead), and a status line: the stage, frames a second (the game's / shown: fewer shown
 means frames skipped) and the time a frame takes in ms (`g` the game, `v`
 building the top screen, `s` the sound, `b` the bottom screen; from 10 ms
 whole ms).
