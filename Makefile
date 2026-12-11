@@ -85,7 +85,13 @@ SRC_ARM7    := $(wildcard arm7/*.c)
 OBJ_ARM7    := $(patsubst arm7/%.c,$(BUILDDIR)/arm7/%.o,$(SRC_ARM7))
 SPECS7      := $(BLOCKSDS)/sys/crts/ds_arm7.specs
 ARCH7       := -mthumb -mcpu=arm7tdmi
+# Newer BlocksDS (from late November 2026) runs the ARM7's FIFO handlers in a
+# thread of their own, which the main loop has to yield to; older ones (1.24
+# and before) run them in the interrupt, and the ARM7 has no threads. The
+# ARM7 linker script has the FIFO thread's TLS section only in the newer.
+ARM7_THREADS := $(shell grep -q __tls_fifo_start $(BLOCKSDS)/sys/crts/ds_arm7.ld 2>/dev/null && echo 1)
 CFLAGS7     := -O2 -Wall -ffunction-sections -fdata-sections $(ARCH7) -D__NDS__ -D__BLOCKSDS__ -DARM7 \
+               $(if $(ARM7_THREADS),-DARM7_THREADS) \
                -Icommon $(foreach d,$(LIBDIRS),-I$(d)/include) -specs=$(SPECS7)
 LDFLAGS7    := $(ARCH7) $(foreach d,$(LIBDIRS),-L$(d)/lib) -Wl,-Map,$(BUILDDIR)/arm7.map \
                -Wl,--start-group -lnds7 -lc -Wl,--end-group -specs=$(SPECS7)

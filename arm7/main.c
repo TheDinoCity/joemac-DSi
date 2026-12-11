@@ -257,7 +257,11 @@ int main(void)
         if (sh && !started) start_stream();
         if (started) service();
         if (stage == 3 || stage == 4 || stage == 5) set_stage(stage == 4 ? 5 : 4);
-        cothread_yield_irq(IRQ_VBLANK);
+#ifdef ARM7_THREADS
+        cothread_yield_irq(IRQ_VBLANK);  /* (newer libnds: the FIFO thread runs meanwhile) */
+#else
+        swiWaitForVBlank();              /* (older: no ARM7 threads; FIFO in the interrupt) */
+#endif
     }
     set_stage(7);
     return 0;
